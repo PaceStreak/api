@@ -39,8 +39,8 @@ describe("dispatch", () => {
     const q = recordingQueue();
     expect(await dispatchJobSlices(q, "habits", ids(50), FREE)).toBe(1);
     expect(q.messages[0]).toEqual({ type: "job-slice", job: "habits", ids: ids(50) });
-    // Free: 45 statements a message, so nine snapshots or two recomputes.
-    expect(await dispatchJobSlices(q, "digest", ids(50), FREE)).toBe(6);
+    // Free: 45 statements a message, so four snapshots (sized for creating a missing chain) or two recomputes.
+    expect(await dispatchJobSlices(q, "digest", ids(50), FREE)).toBe(13);
     expect(await dispatchJobSlices(q, "stats", ids(50), FREE)).toBe(25);
     // Paid: 900, so every job takes the full 50.
     expect(await dispatchJobSlices(q, "digest", ids(50), PAID)).toBe(1);

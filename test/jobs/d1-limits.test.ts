@@ -31,6 +31,7 @@ import { chunk, DELIVER_IDS, idsPerSlice, SLICE_COSTS, SLICE_OVERHEAD } from "..
 import { createJobRegistry, runTick } from "../../src/jobs/scheduled.ts";
 import { registerConsumers as registerJobConsumers, registerJobs } from "../../src/jobs/tasks/index.ts";
 import { d1Budget } from "../../src/lib/plan.ts";
+import { fixedClock, setClock, systemClock } from "../../src/lib/time.ts";
 import { uuid7 } from "../../src/lib/uuid7.ts";
 import "../../src/modules/account/service.ts";
 import { exportAttachment } from "../../src/modules/account/service.ts";
@@ -367,10 +368,11 @@ describe("D1 queries per invocation", () => {
     const stale = now - 9 * DAY;
     await seed([
       // Every local hour has people whose habits remind now, and every person has a snooze that just ran out.
+      // Training reminders at every local hour too, so streak nudges are due whatever hour the tick runs.
       ...people.map((userId, i) =>
         db
           .update(profiles)
-          .set({ timezone: zones[i % zones.length] as string })
+          .set({ timezone: zones[i % zones.length] as string, reminderHour: (i * 7) % 24 })
           .where(eq(profiles.userId, userId)),
       ),
       ...people.flatMap((userId, i) =>
@@ -490,6 +492,9 @@ describe("D1 queries per invocation", () => {
       ["frequent", hour + 5 * 60_000],
       ["daily", day + 3 * 3_600_000 + 23 * 60_000],
     ] as const) {
+      // Every invocation of this tick reads the tick's time, as production does: a slice decides who is due from
+      // its own clock, and a real clock would make what this test exercises depend on when it runs.
+      setClock(fixedClock(at));
       const queue = recordingQueue();
       const ctx = queued(queue);
       const report = await runTick(ctx, trigger, at, { registry: reg, queue });
@@ -515,8 +520,11 @@ describe("D1 queries per invocation", () => {
         );
       }
     }
+    setClock(systemClock);
     // The work went out in packs: one challenge a message, 500 claimed notes in deliver packs, purges of 50.
     expect(sent).toMatchObject({ "job-slice:challenges": 120, purge: 2, "game-summaries": 1 });
+    // Streak nudges ran for people without a default chain yet: `load`'s create path, the costliest snapshot.
+    expect(sent["job-slice:nudges"]).toBeGreaterThan(0);
     expect(sent.deliver).toBeGreaterThanOrEqual(25);
     // The hourly tick resolved nothing inline: every challenge went out alone and is resolved by now.
     const open = await db

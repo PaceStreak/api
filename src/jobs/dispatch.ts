@@ -17,13 +17,14 @@ export const IDS_PER_MESSAGE = 50;
 /**
  * Most statements one id adds to a `job-slice` for jobs whose cost grows per id: a recompute (`stats`: the read with
  * the profile/chain creates, then the projection write) and a snapshot (`nudges`, `digest`: one fused read plus the
- * habit logs, three statements) and a challenge resolution (`challenges`: groups `RESOLVE_STATEMENTS`). The other
+ * habit logs; for someone who has no default chain yet, `load` then inserts the profile and the chain and reads
+ * both again, eight statements, which is what a slice must be sized for) and a challenge resolution (`challenges`: groups `RESOLVE_STATEMENTS`). The other
  * jobs read and write their whole pack with a constant number of set-based statements. test/jobs/d1-limits.test.ts measures these costs on a real account and holds every pack to the budget.
  */
 export const SLICE_COSTS: Partial<Record<JobName, number>> = {
   stats: 14,
-  nudges: 4,
-  digest: 4,
+  nudges: 8,
+  digest: 8,
   challenges: 11,
 };
 /**

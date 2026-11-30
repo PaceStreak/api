@@ -4,7 +4,7 @@
  */
 import type { Ctx } from "../../ctx.ts";
 import { runBatch, type Stmt } from "../../db/batch.ts";
-import { createMailer } from "../../lib/mailer/index.ts";
+import { mailerFor } from "../../lib/mailer/index.ts";
 import { deleteMany } from "../../lib/r2.ts";
 import { sweepExpiredChallenges } from "../../modules/auth/service.ts";
 import { dueChallenges, resolveChallenge } from "../../modules/groups/service.ts";
@@ -155,7 +155,7 @@ export async function errorAlerts(ctx: Ctx): Promise<number> {
   );
   const n = fresh.length;
   const body = `${n} new kind(s) of error in the app since the last alert:\n\n${lines.join("\n")}\n\nDetails: Admin > Ops in the app.`;
-  const mailer = createMailer(ctx.cfg, ctx.env, ctx.log);
+  const mailer = mailerFor(ctx);
   for (const a of admins)
     await mailer.send({ to: a.email, subject: `PaceStreak: ${n} new app error(s)`, text: body });
   await runBatch(ctx.db, [

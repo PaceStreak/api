@@ -53,6 +53,11 @@ export interface Config {
   /** Secret for MAILER=brevo; null when unset. */
   brevoApiKey: string | null;
   /**
+   * The daily send budget (src/lib/mailer/budget.ts): `limit` messages a UTC day in all (`MAIL_DAILY_LIMIT`, Brevo
+   * free is 300), of which the last `reserve` (`MAIL_DAILY_RESERVE`) only codes and security notices may use.
+   */
+  mailBudget: { limit: number; reserve: number };
+  /**
    * Outgoing email as a capability (`EMAIL_ENABLED`). Off: nothing is sent or queued for email, no address needs
    * confirming, and the email-code routes answer 404 `{"detail": "Email is turned off"}`. Account recovery is then
    * by recovery code, issued at signup (README "Email switch").
@@ -142,6 +147,8 @@ const RawEnv = z.object({
   SMTP_PASSWORD: optional,
   BREVO_API_KEY: optional,
   EMAIL_ENABLED: z.enum(["0", "1"]).default("0"),
+  MAIL_DAILY_LIMIT: z.coerce.number().int().min(1).default(300),
+  MAIL_DAILY_RESERVE: z.coerce.number().int().min(0).default(60),
   COOKIE_DOMAIN: optional,
   CORS_ORIGINS: z.string(),
   FRONTEND_URL: z.url(),
@@ -198,6 +205,7 @@ export function parseConfig(env: Env): ConfigResult {
     brevoApiKey: e.BREVO_API_KEY,
     smtp: { host: e.SMTP_HOST, port: e.SMTP_PORT, user: e.SMTP_USER, password: e.SMTP_PASSWORD },
     emailEnabled: e.EMAIL_ENABLED === "1",
+    mailBudget: { limit: e.MAIL_DAILY_LIMIT, reserve: e.MAIL_DAILY_RESERVE },
     cookieDomain: e.COOKIE_DOMAIN,
     cookieSecure: e.ENVIRONMENT === "production" || e.ENVIRONMENT === "staging",
     corsOrigins: origins,
@@ -224,6 +232,8 @@ export function parseConfig(env: Env): ConfigResult {
   if (config.ipLimitsOff && config.environment !== "development") {
     reasons.push("IP_LIMITS_OFF is accepted only in development");
   }
+  if (config.mailBudget.reserve >= config.mailBudget.limit)
+    reasons.push("MAIL_DAILY_RESERVE must be below MAIL_DAILY_LIMIT, or only codes could ever be sent");
   // Any environment: a Brevo mailer that would send needs its key.
   if (config.emailEnabled && config.mailer === "brevo" && config.brevoApiKey === null)
     reasons.push("BREVO_API_KEY must be set when MAILER=brevo and EMAIL_ENABLED=1");

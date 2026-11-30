@@ -336,7 +336,8 @@ describe("deliver consumer", () => {
     const before = sent.length;
     const t = testDb();
     await notif.deliver({ ...ctx, db: t.db }, [id ?? ""]);
-    expect(t.stats.roundTrips).toBe(2);
+    // Read, the email's mail-budget claim, the closing write.
+    expect(t.stats.roundTrips).toBe(3);
     expect(pushes.calls).toHaveLength(3);
     const call = pushes.calls.find((r) => r.url === live);
     expect(call?.headers.get("Content-Encoding")).toBe("aes128gcm");

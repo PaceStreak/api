@@ -49,10 +49,19 @@ export const workerHeartbeats = sqliteTable(
   (t) => [uniqueIndex("uq_worker_heartbeats_name").on(t.name)],
 );
 
+/**
+ * Where a crash group came from: `client` (the app's public reports), `server` (an unhandled 500), `job` (a cron
+ * job that threw), `queue` (a dead-lettered message). Client reports have their own cap, so they can never crowd
+ * the others out (src/modules/ops/repo.ts).
+ */
+export const ERROR_SOURCES = ["client", "server", "job", "queue"] as const;
+export type ErrorSource = (typeof ERROR_SOURCES)[number];
+
 export const clientErrors = sqliteTable(
   "client_errors",
   {
     ...base(),
+    source: text({ enum: ERROR_SOURCES }).notNull().default("client"),
     fingerprint: text().notNull(),
     message: text().notNull(),
     stack: text(),
@@ -68,6 +77,7 @@ export const clientErrors = sqliteTable(
     uniqueIndex("uq_client_errors_fingerprint").on(t.fingerprint),
     index("ix_client_errors_last_seen").on(t.lastSeen),
     index("ix_client_errors_unalerted").on(t.firstSeen).where(sql`${t.alertedAt} IS NULL`),
+    index("ix_client_errors_source").on(t.source),
   ],
 );
 
@@ -101,6 +111,18 @@ export const rateCounters = sqliteTable(
   },
   (t) => [index("ix_rate_counters_window_start").on(t.windowStart)],
 );
+
+/**
+ * Off-host backups that finished (`name` "neon": the nightly copy into Neon Postgres). Written by
+ * `scripts/backup-to-neon.py` through D1's query API after its Postgres transaction commits; read by
+ * `GET /health/backup`.
+ */
+export const backupRuns = sqliteTable("backup_runs", {
+  name: text().primaryKey(),
+  finishedAt: ms().notNull(),
+  tableCount: integer().notNull(),
+  rowCount: integer().notNull(),
+});
 
 /** Cron overlap guard: `UPDATE ... SET until=? WHERE name=? AND until<?` (self-seeding UPSERT). */
 export const jobLeases = sqliteTable("job_leases", {

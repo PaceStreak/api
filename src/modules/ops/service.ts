@@ -5,13 +5,13 @@ import { sql } from "drizzle-orm";
 import type { Ctx } from "../../ctx.ts";
 import type { AuthedBatch } from "../../db/batch.ts";
 import { runBatch, toWire, writeBatch } from "../../db/batch.ts";
-import { healthWorker, readHeartbeatStmt, workerState } from "../../jobs/heartbeat.ts";
+import { healthWorker, readHealthStmt, readHeartbeatStmt, workerState } from "../../jobs/heartbeat.ts";
 import { sha256Hex } from "../../lib/crypto/hmac.ts";
 import { notFound } from "../../lib/errors.ts";
 import { uuid7 } from "../../lib/uuid7.ts";
 import * as repo from "./repo.ts";
 
-export { MAX_GROUPS } from "./repo.ts";
+export { MAX_GROUPS, MAX_SERVER_GROUPS } from "./repo.ts";
 
 // ---- health -------------------------------------------------------------------------------------------------
 
@@ -30,11 +30,31 @@ export async function ready(ctx: Ctx): Promise<{ status: 200 | 503; body: Record
 
 export async function worker(ctx: Ctx) {
   try {
-    const [rows] = await runBatch(ctx.db, [readHeartbeatStmt(ctx.db)]);
-    return healthWorker(rows?.[0], ctx.clock.now());
+    const [rows] = await runBatch(ctx.db, [readHealthStmt(ctx.db)]);
+    return healthWorker(rows ?? [], ctx.clock.now());
   } catch (err) {
     ctx.log.error("worker health read failed", err);
     return healthWorker("error", ctx.clock.now());
+  }
+}
+
+/** The nightly Neon copy is stale once its newest finished run is older than this: one missed night, plus slack. */
+export const BACKUP_STALE_AFTER_HOURS = 36;
+
+/**
+ * `/health/backup`: 200 `{"status":"ok"}` while the newest off-host copy finished within 36 hours, else 503 with
+ * `stale`, `never_ran` or `unknown` (the read failed). A verdict only: no time, table or row counts.
+ */
+export async function backup(ctx: Ctx): Promise<{ status: 200 | 503; body: { status: string } }> {
+  try {
+    const [rows] = await runBatch(ctx.db, [repo.lastBackup(ctx.db)]);
+    const run = rows?.[0];
+    if (run === undefined) return { status: 503, body: { status: "never_ran" } };
+    const fresh = ctx.clock.now() - run.finishedAt <= BACKUP_STALE_AFTER_HOURS * 3_600_000;
+    return fresh ? { status: 200, body: { status: "ok" } } : { status: 503, body: { status: "stale" } };
+  } catch (err) {
+    ctx.log.error("backup health read failed", err);
+    return { status: 503, body: { status: "unknown" } };
   }
 }
 
@@ -90,6 +110,7 @@ export async function reportClientError(ctx: Ctx, body: ClientErrorIn, userAgent
   const [rows] = await writeBatch(ctx, [
     repo.upsertClientError(ctx.db, {
       id: uuid7(now),
+      source: "client",
       fingerprint: await fingerprint(message, stack),
       message,
       stack,
@@ -170,6 +191,7 @@ export async function recordDeadLetters(ctx: Ctx, letters: readonly DeadLetter[]
   const stmts = letters.map((l, i) =>
     repo.upsertClientError(ctx.db, {
       id: uuid7(now),
+      source: "queue",
       fingerprint: prints[i] ?? "",
       message: `Dead-lettered job: ${l.summary}`.slice(0, 500),
       stack: null,
@@ -180,4 +202,81 @@ export async function recordDeadLetters(ctx: Ctx, letters: readonly DeadLetter[]
     }),
   );
   if (stmts.length > 0) await runBatch(ctx.db, stmts);
+}
+
+// ---- server errors and failed jobs ---------------------------------------------------------------------------
+
+/**
+ * An error message made safe to store and email: its first line, with anything that could be personal data or
+ * vary per request blanked (quoted values, addresses, ids, long numbers). Same bug, same text, so it groups.
+ */
+export function scrubMessage(message: string): string {
+  return (message.split(LINE_BREAK)[0] ?? "")
+    .slice(0, 300)
+    .replace(/(["'`])[^"'`]*\1/g, "$1...$1")
+    .replace(/[^\s@]+@[^\s@]+/g, "<email>")
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "<id>")
+    .replace(/\b[0-9a-f]{16,}\b/gi, "<hex>")
+    .replace(/\d{4,}/g, "<n>");
+}
+
+/** The stack's frames only (the first line repeats the message), at most ten. Code locations, never data. */
+export function stackFrames(err: unknown): string | null {
+  const stack = err instanceof Error ? err.stack : undefined;
+  if (stack === undefined) return null;
+  const frames = stack
+    .split(LINE_BREAK)
+    .filter((l) => /^\s+at /.test(l))
+    .slice(0, 10);
+  return frames.length > 0 ? frames.join("\n").slice(0, 2000) : null;
+}
+
+export interface Failure {
+  source: "server" | "job";
+  /** `GET /v1/habits/:habit_id` (the route pattern, never the URL), or `cron:<trigger> <job>`. */
+  where: string;
+  err: unknown;
+}
+
+function failureRow(ctx: Ctx, f: Failure, print: string, now: number) {
+  const name = f.err instanceof Error ? f.err.name : "Error";
+  const message = f.err instanceof Error ? scrubMessage(f.err.message) : "";
+  const label = f.source === "server" ? "Server error" : "Job failed";
+  return repo.upsertClientError(ctx.db, {
+    id: uuid7(now),
+    source: f.source,
+    fingerprint: print,
+    message: `${label}: ${name}${message === "" ? "" : `: ${message}`}`.slice(0, 500),
+    stack: stackFrames(f.err),
+    path: f.where.slice(0, 300),
+    release: null,
+    userAgent: null,
+    now,
+  });
+}
+
+/**
+ * Records unhandled server errors and failed cron jobs as crash groups, which the hourly `error_alerts` job emails
+ * to admins (once per group) and Admin > Ops lists. Grouped by source, place, error name and scrubbed message; the
+ * place is a route pattern or a job, never a URL with its query string, and nothing about who was asking is kept.
+ * One write batch. Never throws: a failure to record an error must not cause another.
+ */
+export async function recordFailures(ctx: Ctx, failures: readonly Failure[]): Promise<void> {
+  if (failures.length === 0) return;
+  try {
+    const now = ctx.clock.now();
+    const prints = await Promise.all(
+      failures.map((f) => {
+        const name = f.err instanceof Error ? f.err.name : "Error";
+        const message = f.err instanceof Error ? scrubMessage(f.err.message) : "";
+        return sha256Hex(`${f.source}|${f.where}|${name}|${message}`);
+      }),
+    );
+    await runBatch(
+      ctx.db,
+      failures.map((f, i) => failureRow(ctx, f, prints[i] ?? "", now)),
+    );
+  } catch (err) {
+    ctx.log.error("failure not recorded", err);
+  }
 }

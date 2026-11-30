@@ -74,7 +74,8 @@ describe("email codes at sign-in: the challenge", () => {
     const before = mailsTo(email);
     const res = await password(client, email);
     expect(res.status).toBe(200);
-    expectRoundTrips(res, 2);
+    // Read, write the challenge, then claim the code's slot in the daily mail budget.
+    expectRoundTrips(res, 3);
     expect(res.headers.getSetCookie()).toEqual([]);
     const body = await jsonOf<Record<string, unknown>>(res);
     expect(body).toEqual({

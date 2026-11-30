@@ -46,8 +46,9 @@ describe("schema", () => {
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'd1_%' ORDER BY name",
     );
     expect(rows.map((r) => r.name)).toEqual(tables);
-    // 60 tables ported from Postgres, the 10 new ones from DESIGN.md §4, and the two for email codes at sign-in.
-    expect(tables).toHaveLength(72);
+    // 60 tables ported from Postgres, the 10 new ones from DESIGN.md §4, the two for email codes at sign-in,
+    // backup_runs (the off-host backup's freshness) and the hourly game summaries (game_summary, board_ranks).
+    expect(tables).toHaveLength(75);
   });
 
   it("fk-users.gen.ts equals pragma_foreign_key_list", async () => {

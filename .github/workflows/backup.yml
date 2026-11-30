@@ -1,6 +1,9 @@
 # Nightly off-host backup: the production D1 database copied into Neon Postgres
 # (schema d1_backup), replaced in one transaction each night. Owner decision,
 # 2026-10-19. Restore notes: infra/OPERATING-GUIDE.md.
+#
+# After a committed copy the script stamps D1's backup_runs row, which
+# GET /health/backup turns into ok / stale (older than 36 hours).
 name: Backup D1 to Neon
 
 on:
@@ -19,9 +22,16 @@ jobs:
   backup:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      # Only for the keep-alive step below.
+      actions: write
     steps:
-      - uses: actions/checkout@v5
-      # Reads every table through D1's query API: the export endpoint refused an account D1 Edit token.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Reads every table through D1's query API: the export endpoint refused an account D1 Edit token. The same
+      # token writes the one backup_runs row once the copy is committed.
       - name: Copy D1 into Neon
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -29,3 +39,10 @@ jobs:
           D1_DATABASE_ID: 66803bc7-f7b4-40c7-ba13-e93c63753183
           NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
         run: python3 scripts/backup-to-neon.py --api "$NEON_DATABASE_URL"
+      # GitHub disables scheduled workflows in a public repository after 60 days without activity, silently ending
+      # the backups. Re-enabling this workflow on every run keeps it alive; it runs even when the copy failed.
+      - name: Keep this schedule enabled
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/backup.yml/enable"

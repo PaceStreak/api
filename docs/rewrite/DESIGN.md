@@ -53,7 +53,7 @@ Facts re-verified for this document:
 ```
 api/
   wrangler.jsonc  package.json  pnpm-lock.yaml  tsconfig.json  biome.json  vitest.config.ts
-  drizzle.config.ts  renovate.json  .dev.vars.example  worker-configuration.d.ts (wrangler types output, committed)
+  drizzle.config.ts  .github/dependabot.yml  .dev.vars.example  worker-configuration.d.ts (wrangler types output, committed)
   migrations/0000_init.sql ...                 drizzle-kit output; never edited after merge
   src/
     index.ts            export default { fetch, scheduled, queue }
@@ -86,10 +86,10 @@ api/
 - **tsconfig**: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitOverride`, `noFallthroughCasesInSwitch`,
   `verbatimModuleSyntax`, `isolatedModules`, `module: "preserve"`, `moduleResolution: "bundler"`, `target: "ES2024"`, `lib: ["ES2024"]`,
   `types: ["./worker-configuration.d.ts", "@cloudflare/vitest-pool-workers"]`. Runtime types come from `wrangler types` (committed; CI runs `wrangler types --check`).
-- **Lint/format**: Biome 2.5.15 only. `noExplicitAny`, `noNonNullAssertion`, `useImportType`, `noFloatingPromises` all set to error.
+- **Lint/format**: Biome 2.6 only. `noExplicitAny`, `noNonNullAssertion`, `useImportType`, `noFloatingPromises` all set to error.
 - **Module dependency rule**: `scripts/check-module-deps.ts` (CI) fails when a file in `modules/X` imports anything from `modules/Y` other than `modules/Y/service.ts`, or when `lib/` imports from `modules/`. Handlers never touch `env.DB` directly: only `Ctx.db` and `AuthedBatch`.
 - **Build**: Wrangler's esbuild. CI runs `wrangler deploy --dry-run --outdir dist` and fails if the gzipped bundle exceeds **400 KiB**.
-- **Renovate**: `minimumReleaseAge: "14 days"`, exact pins, grouped weekly PRs.
+- **Dependabot** (`.github/dependabot.yml`; Renovate was configured but never installed): a 14-day cooldown, exact pins, grouped weekly minor/patch PRs for npm and GitHub Actions.
 
 ### wrangler.jsonc
 

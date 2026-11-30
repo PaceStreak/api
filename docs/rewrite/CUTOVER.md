@@ -607,11 +607,13 @@ If these show up on Free, the remedy is Workers Paid or faster readers in
 
 ## Restoring the database
 
-D1 Time Travel keeps 30 days on Workers Paid:
+D1 Time Travel keeps 7 days on Workers Free (30 on Paid):
 `pnpm wrangler d1 time-travel info pacestreak` then
 `pnpm wrangler d1 time-travel restore pacestreak --timestamp=<unix>`.
-A restore rewinds the whole database, every user included. There is no other
-backup (owner's decision).
+A restore rewinds the whole database, every user included. Older than that,
+or with D1 itself unavailable, the nightly copy in Neon Postgres (schema
+`d1_backup`, `.github/workflows/backup.yml`) is the off-host fallback;
+`GET /health/backup` says whether it is fresh.
 ```
 
 In `## Email stopped working after a DNS change`, replace the Brevo detail

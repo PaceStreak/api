@@ -191,11 +191,14 @@ describe("test_worker", () => {
     for (let i = 0; i < 4; i++) expect((await api("/v1/client-errors", { json: body })).status).toBe(202);
 
     const before = sent.length;
-    expect(await errorAlerts(jobCtx())).toBe(1);
+    // The client crash, and the housekeeping job that failed in a_failing_job_is_reported_and_counted.
+    expect(await errorAlerts(jobCtx())).toBe(2);
     const mail = sent
       .slice(before)
       .filter((m) => m.includes("new app error") && m.includes(`to=${admin.email} `));
     expect(mail.length).toBe(1);
+    expect(mail[0]).toContain("Job failed: RuntimeError: boom");
+    expect(mail[0]).toContain("cron:daily housekeeping");
     expect(mail[0]).toContain("/workouts/live");
     expect(mail[0]).not.toContain("SECRET");
     expect(mail[0]).toContain("4 time(s)");

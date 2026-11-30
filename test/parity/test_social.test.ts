@@ -6,6 +6,7 @@ import { signUnsubscribe } from "../../src/modules/notifications/service.ts";
 import { makeRole } from "../fixtures/admin.ts";
 import { signup } from "../fixtures/auth.ts";
 import { testDb, uniqueEmail } from "../fixtures/db.ts";
+import { refreshGameSummaries } from "../fixtures/game.ts";
 import { api, jsonOf } from "../fixtures/http.ts";
 import { onboard, person } from "../fixtures/profile.ts";
 import { get, type Json, logSession } from "../fixtures/training.ts";
@@ -205,6 +206,8 @@ describe("test_social", () => {
     // Leaderboards are opt-in globally, automatic within a group.
     expect((await get(olga.token, "/v1/leaderboards/streak")).rows).toEqual([]);
     await patch("/v1/me/profile", pete.token, { leaderboard_opt_in: true });
+    // Global boards read the hourly ranks (game_summary, board_ranks); rebuild them now.
+    await refreshGameSummaries();
     const rows: Json[] = (await get(olga.token, "/v1/leaderboards/season_xp")).rows;
     expect(rows.map((r) => r.handle)).toEqual(["pete"]);
     const grouped = await get(olga.token, `/v1/leaderboards/consistency?scope=group&group_id=${group.id}`);

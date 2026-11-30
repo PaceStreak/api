@@ -13,6 +13,13 @@ backup untouched. Column types follow SQLite affinity (INTEGER -> bigint, REAL -
 double precision, BLOB -> bytea, everything else -> text); constraints and
 indexes are not copied, since this is a restorable copy, not a live database.
 
+Tables are read in pages by rowid (keyset: each page starts after the last rowid seen), so a page costs the same
+however deep into a table it is.
+
+With `--api`, once the copy is committed in Postgres the script records it in D1's `backup_runs` row `neon`
+(finished time, tables, rows): one upsert through the same query endpoint. `GET /health/backup` reads it and
+answers `stale` once the newest copy is older than 36 hours. Counts only, never data.
+
 Needs only the standard library and `psql` on PATH. Prints counts, never data.
 """
 
@@ -20,9 +27,10 @@ import io
 import json
 import os
 import sqlite3
-import urllib.request
 import subprocess
 import sys
+import time
+import urllib.request
 
 NEW, LIVE = "d1_backup_new", "d1_backup"
 
@@ -57,9 +65,11 @@ def lit(v) -> str:
 
 
 PAGE = 2000
+# The rowid's alias in each page: no table has a column by this name.
+KEY = "__backup_rowid"
 
 
-def d1(sql: str) -> list[dict]:
+def d1(sql: str, params: list | None = None) -> list[dict]:
     env = os.environ
     url = (
         f"https://api.cloudflare.com/client/v4/accounts/{env['CLOUDFLARE_ACCOUNT_ID']}"
@@ -67,7 +77,7 @@ def d1(sql: str) -> list[dict]:
     )
     req = urllib.request.Request(
         url,
-        data=json.dumps({"sql": sql}).encode(),
+        data=json.dumps({"sql": sql, **({"params": params} if params else {})}).encode(),
         headers={"Authorization": f"Bearer {env['CLOUDFLARE_API_TOKEN']}", "Content-Type": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=60) as res:
@@ -86,16 +96,29 @@ def from_api(db: sqlite3.Connection) -> None:
         db.execute(t["sql"])
         cols = [c["name"] for c in d1(f"SELECT name FROM pragma_table_info('{t['name']}')")]
         sel = ", ".join(q(c) for c in cols)
-        offset = 0
+        # Keyset pagination on rowid, under an alias no column can have. OFFSET made D1 walk every earlier row
+        # again for each page, so a large table cost quadratic reads.
+        last = None
         while True:
-            rows = d1(f"SELECT {sel} FROM {q(t['name'])} ORDER BY rowid LIMIT {PAGE} OFFSET {offset}")
+            after = "" if last is None else f"WHERE rowid > {int(last)} "
+            rows = d1(f"SELECT rowid AS {KEY}, {sel} FROM {q(t['name'])} {after}ORDER BY rowid LIMIT {PAGE}")
             db.executemany(
                 f"INSERT INTO {q(t['name'])} ({sel}) VALUES ({', '.join('?' for _ in cols)})",
                 [[r[c] for c in cols] for r in rows],
             )
             if len(rows) < PAGE:
                 break
-            offset += PAGE
+            last = rows[-1][KEY]
+
+
+def record_run(tables: int, rows: int) -> None:
+    """Marks the copy finished in D1 (`backup_runs`), for `GET /health/backup`. Called only after the commit."""
+    d1(
+        "INSERT INTO backup_runs (name, finished_at, table_count, row_count) VALUES ('neon', ?, ?, ?) "
+        "ON CONFLICT (name) DO UPDATE SET finished_at = excluded.finished_at, "
+        "table_count = excluded.table_count, row_count = excluded.row_count",
+        [int(time.time() * 1000), tables, rows],
+    )
 
 
 def main(dump_path: str, url: str) -> None:
@@ -143,7 +166,11 @@ def main(dump_path: str, url: str) -> None:
         check=True,
         stdout=subprocess.DEVNULL,
     )
-    print(f"{len(tables)} tables, {sum(n for _, n in counts)} rows copied to schema {LIVE}")
+    total = sum(n for _, n in counts)
+    print(f"{len(tables)} tables, {total} rows copied to schema {LIVE}")
+    if dump_path == "--api":
+        record_run(len(tables), total)
+        print("backup_runs updated")
 
 
 if __name__ == "__main__":

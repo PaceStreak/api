@@ -5,7 +5,54 @@ This project will use [Semantic Versioning](https://semver.org/) once it ships.
 
 ## [Unreleased]
 
+### Changed (the Workers rewrite)
+
+- The API is TypeScript on Cloudflare Workers, live at `api.pacestreak.com`
+  since 2026-10-19: Hono routes, D1 through Drizzle, Zod validation, a queue
+  with a dead-letter queue and three cron triggers, R2 for photos and staged
+  files, on the Workers Free plan. It replaces the Python (FastAPI, Postgres,
+  Redis, Docker) service, which is kept on branch `old`. Every behaviour or
+  contract change is recorded in `docs/rewrite/CHANGES-FROM-PYTHON.md`, and
+  `pnpm check:parity` keeps the record that every pytest was ported or
+  deliberately dropped.
+- Mail goes through Brevo's SMTP relay; D1 Time Travel (7 days) and a nightly
+  copy into Neon Postgres are the backups.
+- Global and similar leaderboards and achievement rarity read an hourly
+  snapshot (`game_summary`, `board_ranks`, rebuilt by a `game-summaries`
+  queue message from the `stats` slot) instead of ranking or counting every
+  profile per request. Leaving a board and blocks still apply at once.
+
 ### Added
+
+- A daily mail budget: `MAIL_DAILY_LIMIT` (300) messages a UTC day, the last
+  `MAIL_DAILY_RESERVE` (60) kept for sign-in, verification, reset and
+  email-change codes and security notices; reminders, digests, backup notes
+  and alerts stop first.
+- Caps on mailed codes beyond the per-IP limit: five an hour per recipient
+  address and ten a day per account across resend-verification,
+  forgot-password and change-email, answered exactly like any other request.
+- Unhandled 500s and failed cron jobs reach the hourly error alert email,
+  grouped by route pattern or job, with no query string or personal data.
+- `/health/worker` judges each cron trigger on its own (stale or failing);
+  `GET /health/backup` says whether the nightly Neon copy is under 36 hours
+  old.
+- Dependabot (weekly, grouped minor and patch) for npm and GitHub Actions.
+
+### Security
+
+- hono 4.13.23 (five advisories fixed in 4.13.16, among them RegExpRouter
+  skipping wildcard middleware); `pnpm audit` is clean.
+- Crash reports from the public `/v1/client-errors` have their own cap and
+  can no longer crowd out or overwrite server-side error groups.
+- Every GitHub Action is pinned to a commit SHA; tests no longer load a
+  developer's `.dev.vars`, so real mail credentials cannot reach them.
+
+### Fixed
+
+- The nightly backup pages by rowid instead of OFFSET, and re-enables its own
+  schedule so GitHub's 60-day inactivity rule cannot stop it.
+
+### Added (before the rewrite)
 
 - `scripts/loadtest.py`: signed-in virtual users against a local stack
   (production only gets `--health-only`); first capacity numbers in the

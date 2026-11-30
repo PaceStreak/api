@@ -14,11 +14,8 @@
   "DELETE /v1/body-metrics/:param": [
     "src/routes/progress/Body.tsx:116"
   ],
-  "DELETE /v1/body-photos": [
-    "src/lib/photos.ts:94"
-  ],
   "DELETE /v1/body-photos/:param": [
-    "src/lib/photos.ts:112"
+    "src/lib/photos.ts:185"
   ],
   "DELETE /v1/chains/:param": [
     "src/routes/settings/Training.tsx:151"
@@ -143,10 +140,10 @@
     "src/routes/progress/Body.tsx:47"
   ],
   "GET /v1/body-photos": [
-    "src/lib/photos.ts:61"
+    "src/lib/photos.ts:71"
   ],
   "GET /v1/body-photos/:param": [
-    "src/lib/photos.ts:82"
+    "src/lib/photos.ts:92"
   ],
   "GET /v1/buddies": [
     "src/routes/social/Buddies.tsx:32"
@@ -258,6 +255,7 @@
     "src/lib/queries.ts:43"
   ],
   "GET /v1/me": [
+    "src/lib/photos.ts:120",
     "src/lib/session.tsx:34",
     "src/routes/Welcome.tsx:105"
   ],
@@ -432,6 +430,9 @@
     "src/routes/habits/HabitDetail.tsx:65"
   ],
   "PATCH /v1/me/profile": [
+    "src/lib/photos.ts:135",
+    "src/lib/photos.ts:147",
+    "src/lib/photos.ts:157",
     "src/routes/Welcome.tsx:94",
     "src/routes/settings/useProfilePatch.ts:14",
     "src/routes/social/Leaderboards.tsx:39"
@@ -729,7 +730,7 @@
     "src/routes/progress/Body.tsx:104"
   ],
   "PUT /v1/body-photos/:param": [
-    "src/lib/photos.ts:42"
+    "src/lib/photos.ts:44"
   ],
   "PUT /v1/exercise-notes/:param": [
     "src/routes/library/ExerciseDetail.tsx:45",

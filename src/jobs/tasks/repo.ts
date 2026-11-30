@@ -438,7 +438,8 @@ export const unalertedErrors = (db: Db, since: number) =>
     })
     .from(clientErrors)
     .where(and(isNull(clientErrors.alertedAt), gte(clientErrors.firstSeen, since)))
-    .orderBy(desc(clientErrors.count))
+    // Server errors, failed jobs and dead letters first: a flood of client reports cannot push them out.
+    .orderBy(sql`${clientErrors.source} = 'client'`, desc(clientErrors.count))
     .limit(ALERT_LIMIT);
 
 export const activeAdmins = (db: Db) =>

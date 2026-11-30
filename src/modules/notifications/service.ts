@@ -15,7 +15,7 @@ import { hex } from "../../lib/b64url.ts";
 import { timingSafeEqualStr } from "../../lib/crypto/consttime.ts";
 import { hmacSha256 } from "../../lib/crypto/hmac.ts";
 import { badRequest, conflict, HttpError, notFound } from "../../lib/errors.ts";
-import { type Attachment, attachmentBytes, createMailer } from "../../lib/mailer/index.ts";
+import { type Attachment, attachmentBytes, mailerFor } from "../../lib/mailer/index.ts";
 import { subrequestBudget } from "../../lib/plan.ts";
 import { isSafePushEndpoint } from "../../lib/push/guard.ts";
 import { type PushOutcome, sendPush } from "../../lib/push/send.ts";
@@ -517,7 +517,7 @@ async function deliverPart(ctx: Ctx, ids: string[]): Promise<string[]> {
   }
   const vapid = ctx.cfg.vapid;
   const signer = vapid === null ? null : createVapidSigner(vapid, () => ctx.clock.now());
-  const mailer = createMailer(ctx.cfg, ctx.env, ctx.log);
+  const mailer = mailerFor(ctx);
 
   for (const note of notes) {
     if (left.length > 0) {
@@ -527,7 +527,8 @@ async function deliverPart(ctx: Ctx, ids: string[]): Promise<string[]> {
     const channels0 = channelsFor(note.channels, note.category, ctx.cfg.emailEnabled);
     const pushes = channels0.push ? (byUser.get(note.userId) ?? []).length : 0;
     const cost = pushes + (channels0.email ? 1 : 0);
-    const reads = note.data?.export_attachment ? ATTACHMENT_STATEMENTS : 0;
+    // An email also claims its slot in the daily mail budget: one statement.
+    const reads = (note.data?.export_attachment ? ATTACHMENT_STATEMENTS : 0) + (channels0.email ? 1 : 0);
     if (sent.length > 0 && (cost > subrequestsLeft || reads > statementsLeft)) {
       left.push(note.id);
       continue;
@@ -583,6 +584,8 @@ async function deliverPart(ctx: Ctx, ids: string[]): Promise<string[]> {
           to: note.email,
           subject: note.title,
           text,
+          // Security notices (a new sign-in, a changed address) share the codes' reserve; the rest is bulk.
+          kind: note.category === "security" ? "essential" : "bulk",
           ...(note.category === "security"
             ? {}
             : { headers: await listHeaders(ctx, note.userId, note.category) }),

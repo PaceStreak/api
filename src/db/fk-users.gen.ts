@@ -11,6 +11,7 @@ export const FK_USERS: readonly UserForeignKey[] = [
   { table: "auth_failures", column: "user_id", onDelete: "set null" },
   { table: "blocks", column: "blocked_id", onDelete: "cascade" },
   { table: "blocks", column: "blocker_id", onDelete: "cascade" },
+  { table: "board_ranks", column: "user_id", onDelete: "cascade" },
   { table: "body_metrics", column: "user_id", onDelete: "cascade" },
   { table: "body_photos", column: "user_id", onDelete: "cascade" },
   { table: "buddy_pairs", column: "user_a", onDelete: "cascade" },

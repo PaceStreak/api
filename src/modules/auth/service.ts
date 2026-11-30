@@ -5,6 +5,7 @@
  * (single-use codes, challenges, TOTP replay, rotation) are made race free by an `abortUnless` guard placed
  * before the writes in the same atomic batch.
  */
+import { sql } from "drizzle-orm";
 import type { Ctx } from "../../ctx.ts";
 import { type AuthedBatch, abortUnless, isCondAbort, runBatch, type Stmt, toWire } from "../../db/batch.ts";
 import type { OtpPurpose } from "../../db/schema/index.ts";
@@ -23,7 +24,7 @@ import {
   isConstraintError,
   unauthorized,
 } from "../../lib/errors.ts";
-import { createMailer } from "../../lib/mailer/index.ts";
+import { mailerFor } from "../../lib/mailer/index.ts";
 import {
   sendEmailChangedNotice,
   sendEmailChangeEmail,
@@ -87,7 +88,7 @@ export type SignedIn = TokenPair & { trusted?: string };
 
 export const CODE_NOT_SENT = "We couldn't send your code. Try again, or use a recovery code.";
 
-const mailer = (ctx: Ctx) => createMailer(ctx.cfg, ctx.env, ctx.log);
+const mailer = (ctx: Ctx) => mailerFor(ctx);
 const lower = (email: string) => email.toLowerCase();
 
 async function commit(ctx: Ctx, stmts: Stmt[]): Promise<unknown[]> {
@@ -737,6 +738,39 @@ export async function verifyEmail(ctx: Ctx, body: { email: string; code: string 
   return { detail: "Email address verified" };
 }
 
+/** `rate_counters` subject for a recipient address: an HMAC under the pepper, so the table never holds it. */
+const recipientKey = (ctx: Ctx, email: string) =>
+  hmacSha256Hex(ctx.cfg.pepper, `code-mail-to|${lower(email)}`);
+
+/**
+ * Caps on mailed codes beyond the per-IP limit: per recipient address and per account (`userId`, when the request
+ * resolves to one that would be mailed). `counters` go first in the write batch; `guard` aborts it, counters
+ * included, once either is over, so nothing is issued or sent. Callers then answer exactly as they would have, so
+ * neither a cap nor its absence says whether an account exists.
+ */
+async function codeMailCaps(ctx: Ctx, email: string, userId: string | null) {
+  const now = ctx.clock.now();
+  const to = perUser(ctx.db, BUCKETS.codeMailRecipient, await recipientKey(ctx, email), now);
+  const account = userId === null ? null : perUser(ctx.db, BUCKETS.codeMailAccount, userId, now);
+  const counters: [Stmt, ...Stmt[]] = account === null ? [to.counter] : [to.counter, account.counter];
+  return {
+    counters,
+    guard: abortUnless(ctx.db, account === null ? to.allowed : sql`${to.allowed} AND ${account.allowed}`),
+  };
+}
+
+/** Runs `write` (which places the counters and guard); false when a cap aborted it. */
+async function underCodeMailCaps(ctx: Ctx, write: () => Promise<unknown>, route: string): Promise<boolean> {
+  try {
+    await write();
+    return true;
+  } catch (err) {
+    if (!isCondAbort(err)) throw err;
+    ctx.log.warn("mailed-code cap reached: nothing sent", { route });
+    return false;
+  }
+}
+
 export async function resendVerification(
   ctx: Ctx,
   body: { email: string; turnstile_token?: string | null | undefined },
@@ -753,10 +787,22 @@ export async function resendVerification(
   }
   const [rows] = await runBatch(ctx.db, [repo.userByEmail(ctx.db, email)] as const);
   const u = rows[0];
-  if (u?.isActive && !u.isVerified) {
-    const { code, stmts } = await issue(ctx, u.id, "email_verify", SETTINGS.emailVerifyTokenHours * HOUR);
-    await commit(ctx, stmts);
-    await sendVerificationEmail(mailer(ctx), u.email, code);
+  const target = u?.isActive && !u.isVerified ? u : null;
+  const caps = await codeMailCaps(ctx, email, target?.id ?? null);
+  if (target === null) await commit(ctx, caps.counters);
+  else {
+    const { code, stmts } = await issue(
+      ctx,
+      target.id,
+      "email_verify",
+      SETTINGS.emailVerifyTokenHours * HOUR,
+    );
+    const ok = await underCodeMailCaps(
+      ctx,
+      () => commit(ctx, [...caps.counters, caps.guard, ...stmts]),
+      "resend-verification",
+    );
+    if (ok) await sendVerificationEmail(mailer(ctx), target.email, code);
   }
   return { detail: "If that address needs verification, a code has been sent." };
 }
@@ -767,17 +813,25 @@ export async function forgotPassword(
   meta: Meta,
 ) {
   await verifyTurnstile({ secret: ctx.cfg.turnstileSecret, token: body.turnstile_token, remoteIp: meta.ip });
-  const [rows] = await runBatch(ctx.db, [repo.userByEmail(ctx.db, lower(body.email))] as const);
+  const email = lower(body.email);
+  const [rows] = await runBatch(ctx.db, [repo.userByEmail(ctx.db, email)] as const);
   const u = rows[0];
-  if (u?.isActive) {
+  const target = u?.isActive ? u : null;
+  const caps = await codeMailCaps(ctx, email, target?.id ?? null);
+  if (target === null) await commit(ctx, caps.counters);
+  else {
     const { code, stmts } = await issue(
       ctx,
-      u.id,
+      target.id,
       "password_reset",
       SETTINGS.passwordResetTokenMinutes * MINUTE,
     );
-    await commit(ctx, stmts);
-    await sendPasswordResetEmail(mailer(ctx), u.email, code);
+    const ok = await underCodeMailCaps(
+      ctx,
+      () => commit(ctx, [...caps.counters, caps.guard, ...stmts]),
+      "forgot-password",
+    );
+    if (ok) await sendPasswordResetEmail(mailer(ctx), target.email, code);
   }
   return { detail: "If that address has an account, a reset code has been sent." };
 }
@@ -874,15 +928,30 @@ export async function changeEmail(
   if (next === u.email) throw new HttpError(422, "That's already your address");
   if (!ctx.cfg.emailEnabled) return changeEmailDirectly(ctx, authed, u, next, taken.length > 0, meta);
   const detail = `If ${next} can be used, a confirmation code is on its way there.`;
-  if (taken.length > 0) return { detail };
+  // Counted whether or not the address is taken, so the caps cannot tell the two apart.
+  const caps = await codeMailCaps(ctx, next, u.id);
+  if (taken.length > 0) {
+    await authed.write(...caps.counters);
+    return { detail };
+  }
   const now = ctx.clock.now();
   const { code, stmts } = await issue(ctx, u.id, "email_change", SETTINGS.emailChangeTokenHours * HOUR);
-  await authed.write(
-    ctx.db.update(repo.tables.users).set({ pendingEmail: next, updatedAt: now }).where(repo.byUserId(u.id)),
-    ...stmts,
-    event(ctx, u.id, "email_change_requested", meta, { to: next }),
+  const ok = await underCodeMailCaps(
+    ctx,
+    () =>
+      authed.write(
+        ...caps.counters,
+        caps.guard,
+        ctx.db
+          .update(repo.tables.users)
+          .set({ pendingEmail: next, updatedAt: now })
+          .where(repo.byUserId(u.id)),
+        ...stmts,
+        event(ctx, u.id, "email_change_requested", meta, { to: next }),
+      ),
+    "change-email",
   );
-  await sendEmailChangeEmail(mailer(ctx), next, code);
+  if (ok) await sendEmailChangeEmail(mailer(ctx), next, code);
   return { detail };
 }
 

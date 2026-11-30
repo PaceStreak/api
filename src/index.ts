@@ -10,12 +10,14 @@ import { registerConsumers as registerAccountConsumers } from "./modules/account
 import { registerConsumers as registerAdminConsumers } from "./modules/admin/service.ts";
 import { registerConsumers as registerGameConsumers } from "./modules/game/service.ts";
 import { registerConsumers as registerNotificationConsumers } from "./modules/notifications/service.ts";
+import { registerConsumers as registerTrainingConsumers } from "./modules/training/service.ts";
 import { mountRoutes } from "./routes.ts";
 
 registerNotificationConsumers(consumers);
 registerGameConsumers(consumers);
 registerAccountConsumers(consumers);
 registerAdminConsumers(consumers);
+registerTrainingConsumers(consumers);
 registerJobConsumers(consumers);
 registerJobs(jobs);
 const app = createApp(mountRoutes);

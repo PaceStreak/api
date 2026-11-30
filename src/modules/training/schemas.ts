@@ -430,3 +430,4 @@ export const SharedPlan = z.object({
 export type SharedPlanInput = z.output<typeof SharedPlan>;
 
 export const PlanId = z.object({ plan_id: uuid });
+export const ImportJobId = z.object({ job_id: uuid });

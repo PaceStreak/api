@@ -46,6 +46,9 @@ export const trainingRoutes = new Hono<AppEnv>()
   .post("/workouts/import", auth(), async (c) =>
     c.json(await imports.importFile(c.var.ctx, c.var.authed, c.req.raw)),
   )
+  .get("/workouts/import/:job_id", auth(), param(s.ImportJobId), async (c) =>
+    c.json(await imports.importStatus(c.var.ctx, c.var.authed, c.req.valid("param").job_id)),
+  )
   .get("/workouts/:workout_id", auth(), param(s.WorkoutId), async (c) =>
     c.json(await w.getOne(c.var.ctx, c.var.authed, c.req.valid("param").workout_id)),
   )

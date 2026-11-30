@@ -28,6 +28,7 @@ import {
   exerciseNotes,
   gear,
   gyms,
+  importJobs,
   monthlyGoals,
   personalRecords,
   profiles,
@@ -414,6 +415,37 @@ export const allCustoms = (db: Db, userId: string) =>
     .select({ id: customExercises.id, name: customExercises.name })
     .from(customExercises)
     .where(eq(customExercises.userId, userId));
+
+// ---- queued file imports ---------------------------------------------------------------------------------------
+
+export type ImportJobRow = typeof importJobs.$inferSelect;
+
+export const insertImportJob = (db: Db, v: typeof importJobs.$inferInsert) => db.insert(importJobs).values(v);
+
+/** A file import job by id, any owner (the consumer), or only the caller's (the status route). */
+export const fileImportJob = (db: Db, id: string, userId: string | null = null) =>
+  db
+    .select()
+    .from(importJobs)
+    .where(
+      and(
+        eq(importJobs.id, id),
+        sql`${importJobs.kind} IN ('activity', 'lifting')`,
+        userId === null ? undefined : eq(importJobs.userId, userId),
+      ),
+    );
+
+/** Moves an open job on; a finished one is never touched again. */
+export const updateFileImportJob = (
+  db: Db,
+  id: string,
+  values: Partial<typeof importJobs.$inferInsert>,
+  now: number,
+) =>
+  db
+    .update(importJobs)
+    .set({ ...values, updatedAt: now })
+    .where(and(eq(importJobs.id, id), sql`${importJobs.status} IN ('queued', 'running')`));
 
 export const CUSTOM_COLS = [
   "id",
@@ -855,6 +887,9 @@ const cases: Case[] = [
   { name: "training.planById", build: (db) => planById(db, "p") },
   { name: "training.stopOtherPlans", build: (db) => stopOtherPlans(db, "u", "p", 1) },
   { name: "training.logged", build: (db) => logged(db, "u", "2026-01-01", "2026-01-31", true) },
+  { name: "training.fileImportJob", build: (db) => fileImportJob(db, "j") },
+  { name: "training.fileImportJobOf", build: (db) => fileImportJob(db, "j", "u") },
+  { name: "training.updateFileImportJob", build: (db) => updateFileImportJob(db, "j", { offset: 1 }, 0) },
 ];
 
 /** Raw statements (`db.all`, `db.run`) are planned through their SQL. */

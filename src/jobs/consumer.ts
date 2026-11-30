@@ -26,6 +26,7 @@ export const JobMessageSchema: z.ZodType<JobMessage> = z.discriminatedUnion("typ
   z.object({ type: z.literal("rebuild-slice"), userId: z.string().min(1), cursor: z.string().nullable() }),
   z.object({ type: z.literal("job-slice"), job: z.enum(JOB_NAMES), ids }),
   z.object({ type: z.literal("import-slice"), jobId: z.string().min(1) }),
+  z.object({ type: z.literal("file-import"), jobId: z.string().min(1) }),
   z.object({ type: z.literal("export-slice"), jobId: z.string().min(1), part: z.int().min(0) }),
   z.object({ type: z.literal("purge"), userIds: ids }),
   z.object({
@@ -88,6 +89,8 @@ function handlerFor(
       return bind(r.get("job-slice"), m);
     case "import-slice":
       return bind(r.get("import-slice"), m);
+    case "file-import":
+      return bind(r.get("file-import"), m);
     case "export-slice":
       return bind(r.get("export-slice"), m);
     case "purge":
@@ -128,6 +131,8 @@ export function deadLetterSummary(body: unknown): string {
       return `job-slice ${m.job} ids=${idList(m.ids)}`;
     case "import-slice":
       return `import-slice jobId=${m.jobId}`;
+    case "file-import":
+      return `file-import jobId=${m.jobId}`;
     case "export-slice":
       return `export-slice jobId=${m.jobId} part=${m.part}`;
     case "purge":

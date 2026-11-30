@@ -3,6 +3,9 @@
  * export/import and trash restore use the row shapes and the workout write path).
  */
 
+import type { ConsumerRegistry } from "../../jobs/consumer.ts";
+import { fileImportSlice } from "./imports.ts";
+
 export { photoWipe } from "./body.ts";
 export { hrSummary, kmSplits, zoneSeconds } from "./importers.ts";
 export { blockWeek } from "./personal.ts";
@@ -28,3 +31,8 @@ export {
   setOut,
   workoutOut,
 } from "./workouts.ts";
+
+/** Registers the `file-import` consumer (queued workout file imports). Called once from the Worker entry. */
+export function registerConsumers(registry: ConsumerRegistry): void {
+  registry.register("file-import", (ctx, msg) => fileImportSlice(ctx, msg.jobId));
+}

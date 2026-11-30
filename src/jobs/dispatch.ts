@@ -56,6 +56,8 @@ export type JobMessage =
   | { type: "rebuild-slice"; userId: string; cursor: string | null }
   | { type: "job-slice"; job: JobName; ids: string[] }
   | { type: "import-slice"; jobId: string }
+  /** The next step of a queued workout file import (training imports.ts). */
+  | { type: "file-import"; jobId: string }
   | { type: "export-slice"; jobId: string; part: number }
   | { type: "purge"; userIds: string[] }
   | {

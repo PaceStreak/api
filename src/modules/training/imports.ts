@@ -1,31 +1,42 @@
 /**
  * POST /v1/workouts/import (spec/training-a.md §2): GPX, FIT, CSV, and Strong/Hevy/FitNotes set exports.
  *
- * Inline on the Paid plan (the whole 15 MiB file is parsed in the request; DESIGN §13's queued path is for the Free
- * plan's CPU limit and is not needed). Three round trips whatever the file size: the caller, profile and rate
- * counter; the duplicate check (ids and the ±3 minute window, all sessions at once); one write of every imported
- * row as JSON. Imports never post to the feed and earn nothing, so the aggregates and records are rebuilt by a
- * queued full rebuild (`enqueueRebuild`) instead of an inline recompute.
+ * Parsing is the expensive part (about 100 ms of CPU per MiB for GPX and FIT locally, several times that for CSV),
+ * and the Workers Free plan gives a request 10 ms. So (DESIGN.md §13):
+ * - A file up to `INLINE_FILE_BYTES` is parsed in the request and answered exactly as before: the caller, profile
+ *   and rate counter; the duplicate check (ids and the ±3 minute window, all sessions at once); one write of every
+ *   imported row as JSON.
+ * - A larger one is staged in R2 (`imports/<job id>`) with an `import_jobs` row, and the answer carries zero counts,
+ *   `"queued": true` and `job_id`. `file-import` queue messages then parse it once (the sessions are kept in R2
+ *   next to it) and write `WRITE_SESSIONS` sessions a message, each within the D1 budget and guarded by the job's
+ *   offset so a redelivered message writes nothing twice. The last one marks the job done with the same counts the
+ *   inline answer has, sends an `import_done` note to the inbox and queues one rebuild.
+ *   `GET /v1/workouts/import/{job_id}` reports the job.
+ * Imports never post to the feed and earn nothing, so the aggregates and records are rebuilt by a queued full
+ * rebuild (`enqueueRebuild`) instead of an inline recompute.
  */
+import { sql } from "drizzle-orm";
 import { CUSTOM_PREFIX, DISCIPLINE_BY_ID, EXERCISES } from "../../catalog/exercises.ts";
 import type { Ctx } from "../../ctx.ts";
-import type { AuthedBatch, Stmt } from "../../db/batch.ts";
+import { type AuthedBatch, abortUnless, isCondAbort, runBatch, type Stmt, toWire } from "../../db/batch.ts";
 import { collectMultipart } from "../../heavy/multipart.ts";
-import { conflict, HttpError } from "../../lib/errors.ts";
+import { enqueue } from "../../jobs/dispatch.ts";
+import { conflict, HttpError, notFound } from "../../lib/errors.ts";
 import { fold } from "../../lib/fold.ts";
 import { pyRound } from "../../lib/format.ts";
 import { BUCKETS, perUser } from "../../lib/ratelimit.ts";
 import { localParts } from "../../lib/time.ts";
 import { uuid7 } from "../../lib/uuid7.ts";
 import { enqueueRebuild } from "../game/service.ts";
+import { dispatchNotified, notify } from "../notifications/service.ts";
 import {
   check,
   ImportFormatError,
   MAX_BYTES,
   MAX_SESSIONS,
-  type ParsedSession,
   parse,
   problemFor,
+  sniff,
   zoneSeconds,
 } from "./importers.ts";
 import {
@@ -63,17 +74,51 @@ export async function uuid5(namespace: string, name: string): Promise<string> {
 const missingFile = () =>
   new HttpError(422, [{ type: "missing", loc: ["body", "file"], msg: "Field required", input: null }]);
 
-export async function importFile(ctx: Ctx, authed: AuthedBatch, req: Request) {
-  const db = ctx.db;
-  const uid = authed.userId;
-  const now = ctx.clock.now();
-  const limit = perUser(db, BUCKETS.importFile, uid, now);
-  const [, counter, prof, customs] = await authed.read(
-    limit.counter,
-    repo.profile(db, uid),
-    repo.allCustoms(db, uid),
-  );
-  limit.check(counter);
+/** Files up to this size are parsed in the request; larger ones go to the queue. */
+export const INLINE_FILE_BYTES = 256 * 1024;
+/** Sessions one queued `file-import` message writes: a duplicate read and one write, well inside the D1 budget. */
+export const WRITE_SESSIONS = 250;
+
+/** The upload's form fields, kept on the job for the queued path. */
+interface UploadOptions {
+  filename: string;
+  discipline: string | null;
+  unit: string | null;
+}
+
+/** A parsed file, ready to write: what the inline answer and the queued job both work from. */
+interface Prepared {
+  format: string;
+  found: number;
+  problems: string[];
+  /** Activity sessions (GPX, FIT, CSV), oldest first. */
+  activity: Candidate[];
+  /** Lifting sessions (Strong, Hevy, FitNotes) with their ids, in file order. */
+  lifting: { s: LiftingSession; id: string }[];
+}
+
+/** Totals so far, kept on the job between messages. */
+interface Counts {
+  imported: number;
+  duplicates: number;
+  sets: number;
+  newExercises: string[];
+}
+
+const LIFTING_FORMATS: ReadonlySet<string> = new Set(["strong", "hevy", "fitnotes"]);
+
+const noCounts = (): Counts => ({ imported: 0, duplicates: 0, sets: 0, newExercises: [] });
+
+/** The answer the app reads, from a prepared file and what was written. */
+function answer(p: Prepared, c: Counts) {
+  const base = { format: p.format, found: p.found, imported: c.imported, duplicates: c.duplicates };
+  const problems = { problems: p.problems.slice(0, 50), more_problems: Math.max(0, p.problems.length - 50) };
+  if (!LIFTING_FORMATS.has(p.format)) return { ...base, ...problems };
+  return { ...base, sets: c.sets, new_exercises: c.newExercises.slice(0, 50), ...problems };
+}
+
+/** Reads the form: the file and its options, refusing what can be refused without parsing. */
+async function readUpload(req: Request) {
   const form = await collectMultipart(req.body, req.headers.get("Content-Type"), {
     maxFileBytes: MAX_BYTES,
     tooLarge: () => new HttpError(422, "That file is larger than 15 MB."),
@@ -83,24 +128,50 @@ export async function importFile(ctx: Ctx, authed: AuthedBatch, req: Request) {
     throw new HttpError(422, "Unknown discipline");
   const file = form.files.get("file");
   if (file === undefined) throw missingFile();
-  const p = profileOf(prof);
   const unit = form.fields.get("unit") ?? null;
   if (unit !== null && unit !== "kg" && unit !== "lb") throw new HttpError(422, "Unit is kg or lb");
-  if (file.filename.toLowerCase().endsWith(".csv") && isLiftingCsv(file.bytes)) {
+  return { file, opts: { filename: file.filename, discipline, unit } satisfies UploadOptions };
+}
+
+const isLifting = (opts: UploadOptions, bytes: Uint8Array) =>
+  opts.filename.toLowerCase().endsWith(".csv") && isLiftingCsv(bytes);
+
+/** Parses the file and builds its candidates (Python's checks, uuid5 ids). Throws the 422s of the inline route. */
+async function prepare(
+  ctx: Ctx,
+  uid: string,
+  bytes: Uint8Array,
+  opts: UploadOptions,
+  p: ReturnType<typeof profileOf>,
+): Promise<Prepared> {
+  const now = ctx.clock.now();
+  if (isLifting(opts, bytes)) {
     let parsed: ReturnType<typeof parseLifting>;
     try {
-      parsed = parseLifting(file.bytes, p.timezone, unit ?? p.weightUnit);
+      parsed = parseLifting(bytes, p.timezone, opts.unit ?? p.weightUnit);
     } catch (err) {
       if (err instanceof LiftingFormatError) throw new HttpError(422, err.message);
       throw err;
     }
     if (parsed.sessions.length > MAX_SESSIONS)
       throw new HttpError(422, `One upload can hold at most ${MAX_SESSIONS} sessions.`);
-    return importLifting(ctx, authed, p.timezone, parsed, customs);
+    const problems = [...parsed.problems];
+    const lifting: Prepared["lifting"] = [];
+    for (const s of parsed.sessions) {
+      const year = Number(new Date(s.startedAt + s.offsetMin * 60_000).toISOString().slice(0, 4));
+      if (s.startedAt > now + 10 * 60_000 || year < 1990) {
+        problems.push(
+          `Session on ${new Date(s.startedAt + s.offsetMin * 60_000).toISOString().slice(0, 10)} has an impossible date.`,
+        );
+        continue;
+      }
+      lifting.push({ s, id: await uuid5(NAMESPACE, `${uid}:strength:${pyIsoUtc(s.startedAt)}`) });
+    }
+    return { format: parsed.format, found: parsed.sessions.length, problems, activity: [], lifting };
   }
   let parsed: ReturnType<typeof parse>;
   try {
-    parsed = parse(file.filename, file.bytes, p.timezone, discipline);
+    parsed = parse(opts.filename, bytes, p.timezone, opts.discipline);
   } catch (err) {
     if (err instanceof ImportFormatError) throw new HttpError(422, err.message);
     throw err;
@@ -108,21 +179,15 @@ export async function importFile(ctx: Ctx, authed: AuthedBatch, req: Request) {
   const year = new Date(now).getUTCFullYear();
   const maxHr = p.maxHr || (p.birthYear ? 220 - (year - p.birthYear) : null);
   const problems = [...parsed.problems];
-  const candidates: { s: ParsedSession; id: string }[] = [];
+  const activity: Candidate[] = [];
   for (const s of [...parsed.sessions].sort((a, b) => a.startedAt - b.startedAt)) {
     const reason = check(s, now);
     if (reason !== null) {
       problems.push(problemFor(s, reason));
       continue;
     }
-    candidates.push({ s, id: await uuid5(NAMESPACE, `${uid}:${s.discipline}:${pyIsoUtc(s.startedAt)}`) });
-  }
-  const res = await write(
-    ctx,
-    authed,
-    p.timezone,
-    candidates.map(({ s, id }) => ({
-      id,
+    activity.push({
+      id: await uuid5(NAMESPACE, `${uid}:${s.discipline}:${pyIsoUtc(s.startedAt)}`),
       startedAt: s.startedAt,
       anyDiscipline: true,
       fields: {
@@ -140,17 +205,281 @@ export async function importFile(ctx: Ctx, authed: AuthedBatch, req: Request) {
         hrZones: maxHr && s.hrSamples.length > 0 ? zoneSeconds(s.hrSamples, maxHr) : [],
       },
       sets: [],
-    })),
-    [],
+    });
+  }
+  return { format: parsed.format, found: parsed.sessions.length, problems, activity, lifting: [] };
+}
+
+/** Writes `part` of a prepared file (all of it inline, a slice when queued); `pre`/`post` ride in its write batch. */
+async function writePart(
+  ctx: Ctx,
+  batch: Batch,
+  tz: string,
+  p: Prepared,
+  part: { from: number; to: number },
+  extra: { pre: Stmt[]; post: (c: Counts) => Stmt[]; rebuild: boolean },
+  known: readonly { id: string; name: string }[] | null = null,
+): Promise<Counts> {
+  if (LIFTING_FORMATS.has(p.format)) {
+    // The request read them with its first batch; a queued slice reads them fresh, after the slices before it.
+    const customs = known ?? (await batch.read(repo.allCustoms(ctx.db, batch.userId)))[1];
+    return importLifting(ctx, batch, tz, p.lifting.slice(part.from, part.to), customs, extra);
+  }
+  const counts = (w: Written): Counts => ({
+    imported: w.imported,
+    duplicates: w.duplicates,
+    sets: 0,
+    newExercises: [],
+  });
+  const w = await write(ctx, batch, tz, p.activity.slice(part.from, part.to), extra.pre, {
+    post: (x) => extra.post(counts(x)),
+    rebuild: extra.rebuild,
+  });
+  return counts(w);
+}
+
+const sessionsOf = (p: Prepared) => p.activity.length + p.lifting.length;
+
+export async function importFile(ctx: Ctx, authed: AuthedBatch, req: Request) {
+  const db = ctx.db;
+  const uid = authed.userId;
+  const now = ctx.clock.now();
+  const limit = perUser(db, BUCKETS.importFile, uid, now);
+  const [, counter, prof, customs] = await authed.read(
+    limit.counter,
+    repo.profile(db, uid),
+    repo.allCustoms(db, uid),
   );
+  limit.check(counter);
+  const { file, opts } = await readUpload(req);
+  if (file.bytes.length > INLINE_FILE_BYTES) return queueImport(ctx, authed, file.bytes, opts);
+  const p = profileOf(prof);
+  const prepared = await prepare(ctx, uid, file.bytes, opts, p);
+  const counts = await writePart(
+    ctx,
+    authed,
+    p.timezone,
+    prepared,
+    { from: 0, to: sessionsOf(prepared) },
+    { pre: [], post: () => [], rebuild: true },
+    customs,
+  );
+  return answer(prepared, counts);
+}
+
+// ---- queued imports ---------------------------------------------------------------------------------------------
+
+/** What a queued file import carries between messages, on `import_jobs.state`. */
+interface FileJobState extends UploadOptions {
+  /** `parse` until the sessions are staged, then `write` until every slice is written. */
+  step: "parse" | "write";
+  counts: Counts;
+}
+
+const parsedKey = (objectKey: string) => `${objectKey}.parsed`;
+
+/** Stages a large file and answers at once: zero counts, `queued`, and the job to ask about. */
+async function queueImport(ctx: Ctx, authed: AuthedBatch, bytes: Uint8Array, opts: UploadOptions) {
+  // Refuse what the first bytes already rule out, as the inline path would.
+  if (!isLifting(opts, bytes)) {
+    try {
+      sniff(opts.filename, bytes);
+    } catch (err) {
+      if (err instanceof ImportFormatError) throw new HttpError(422, err.message);
+      throw err;
+    }
+  }
+  const now = ctx.clock.now();
+  const id = uuid7(now);
+  const key = `imports/${id}`;
+  await ctx.env.STAGING.put(key, bytes);
+  const state: FileJobState = { ...opts, step: "parse", counts: noCounts() };
+  await authed.write(
+    repo.insertImportJob(ctx.db, {
+      id,
+      userId: authed.userId,
+      kind: isLifting(opts, bytes) ? "lifting" : "activity",
+      objectKey: key,
+      size: bytes.length,
+      state: state as unknown as Record<string, unknown>,
+      createdAt: now,
+      updatedAt: now,
+    }),
+  );
+  await enqueue(ctx.env.JOBS, [{ type: "file-import", jobId: id }]);
   return {
-    format: parsed.format,
-    found: parsed.sessions.length,
-    imported: res.imported,
-    duplicates: res.duplicates,
-    problems: problems.slice(0, 50),
-    more_problems: Math.max(0, problems.length - 50),
+    format: isLifting(opts, bytes) ? "csv" : sniffFormat(opts.filename, bytes),
+    found: 0,
+    imported: 0,
+    duplicates: 0,
+    problems: [],
+    more_problems: 0,
+    queued: true,
+    job_id: id,
   };
+}
+
+function sniffFormat(filename: string, bytes: Uint8Array): string {
+  try {
+    return sniff(filename, bytes);
+  } catch {
+    return "csv";
+  }
+}
+
+/** The job as `GET /v1/workouts/import/{job_id}` shows it: status, and the inline answer's counts once done. */
+function jobOut(job: repo.ImportJobRow) {
+  const result = (job.counts as Record<string, unknown> | null)?.result ?? null;
+  return {
+    id: job.id,
+    status: job.status,
+    error: job.error,
+    result,
+    created_at: toWire(job.createdAt),
+    finished_at: toWire(job.finishedAt),
+  };
+}
+
+export async function importStatus(ctx: Ctx, authed: AuthedBatch, jobId: string) {
+  const [, rows] = await authed.read(repo.fileImportJob(ctx.db, jobId, authed.userId));
+  const job = rows[0];
+  if (job === undefined) throw notFound();
+  return jobOut(job);
+}
+
+/** A write path for the consumer: the same `read`/`write` shape as a request's, with no session to check. */
+function jobBatch(ctx: Ctx, userId: string): Batch {
+  const read = async (...stmts: Stmt[]) => [null, ...((await runBatch(ctx.db, stmts)) as unknown[])];
+  const writeAll = async (...stmts: Stmt[]) => (await runBatch(ctx.db, stmts)) as unknown[];
+  return { userId, read, write: writeAll } as unknown as Batch;
+}
+
+/**
+ * One `file-import` message: the parse (once; the sessions go to R2) or the next `WRITE_SESSIONS` sessions. A failed
+ * parse or write the person can act on (a 4xx: unreadable file, too many custom exercises) fails the job with its
+ * message; anything else throws, so the queue retries it.
+ */
+export async function fileImportSlice(ctx: Ctx, jobId: string): Promise<void> {
+  const [jobs] = await runBatch(ctx.db, [repo.fileImportJob(ctx.db, jobId)] as const);
+  const job = jobs[0];
+  if (job === undefined || (job.status !== "queued" && job.status !== "running")) return;
+  const state = job.state as unknown as FileJobState;
+  const now = ctx.clock.now();
+  // The note's id is fixed up front, so it can be delivered after a batch whose results are not returned here.
+  const noteId = uuid7(now);
+  const finish = (
+    status: "done" | "failed",
+    error: string | null,
+    result: Record<string, unknown> | null,
+  ) => [
+    repo.updateFileImportJob(
+      ctx.db,
+      job.id,
+      { status, error, finishedAt: now, counts: { result } as unknown as Record<string, number> },
+      now,
+    ),
+    notify(ctx, {
+      id: noteId,
+      userId: job.userId,
+      kind: "import_done",
+      category: "backup",
+      title: status === "done" ? "Your import is done" : "Your import failed",
+      body:
+        status === "done" && result !== null
+          ? `Imported ${result.imported} of ${result.found} sessions; ${result.duplicates} were already here.`
+          : (error ?? "That file could not be imported."),
+      url: "/settings/data",
+      dedupeKey: `import:${job.id}`,
+    }),
+  ];
+  const cleanUp = async () => {
+    dispatchNotified(ctx, [{ id: noteId }]);
+    await ctx.env.STAGING.delete([job.objectKey, parsedKey(job.objectKey)]);
+  };
+  const fail = async (error: string) => {
+    await runBatch(ctx.db, finish("failed", error, null));
+    await cleanUp();
+  };
+  const userError = (err: unknown) => (err instanceof HttpError && err.status < 500 ? err.message : null);
+
+  const [prof] = await runBatch(ctx.db, [repo.profile(ctx.db, job.userId)] as const);
+  const p = profileOf(prof);
+  if (state.step === "parse") {
+    const obj = await ctx.env.STAGING.get(job.objectKey);
+    if (obj === null) return fail("The uploaded file is gone. Upload it again.");
+    let prepared: Prepared;
+    try {
+      prepared = await prepare(ctx, job.userId, new Uint8Array(await obj.arrayBuffer()), state, p);
+    } catch (err) {
+      const message = userError(err);
+      if (message === null) throw err;
+      return fail(message);
+    }
+    await ctx.env.STAGING.put(parsedKey(job.objectKey), JSON.stringify(prepared));
+    const next: FileJobState = { ...state, step: "write" };
+    await runBatch(ctx.db, [
+      repo.updateFileImportJob(
+        ctx.db,
+        job.id,
+        { status: "running", offset: 0, state: next as unknown as Record<string, unknown> },
+        now,
+      ),
+    ]);
+    await enqueue(ctx.env.JOBS, [{ type: "file-import", jobId: job.id }]);
+    return;
+  }
+
+  const staged = await ctx.env.STAGING.get(parsedKey(job.objectKey));
+  if (staged === null) return fail("The uploaded file is gone. Upload it again.");
+  const prepared = JSON.parse(await staged.text()) as Prepared;
+  const from = job.offset;
+  const to = Math.min(sessionsOf(prepared), from + WRITE_SESSIONS);
+  const last = to >= sessionsOf(prepared);
+  const plus = (c: Counts): Counts => ({
+    imported: state.counts.imported + c.imported,
+    duplicates: state.counts.duplicates + c.duplicates,
+    sets: state.counts.sets + c.sets,
+    newExercises: [...state.counts.newExercises, ...c.newExercises],
+  });
+  let counts: Counts;
+  try {
+    counts = await writePart(
+      ctx,
+      jobBatch(ctx, job.userId),
+      p.timezone,
+      prepared,
+      { from, to },
+      {
+        // A redelivered message finds the offset moved on and writes nothing.
+        pre: [abortUnless(ctx.db, sql`(SELECT "offset" FROM import_jobs WHERE id = ${job.id}) = ${from}`)],
+        // The progress, and on the last slice the result and its note, commit with the sessions.
+        post: (c) => {
+          const next: FileJobState = { ...state, counts: plus(c) };
+          return [
+            repo.updateFileImportJob(
+              ctx.db,
+              job.id,
+              { status: "running", offset: to, state: next as unknown as Record<string, unknown> },
+              now,
+            ),
+            ...(last ? finish("done", null, answer(prepared, plus(c))) : []),
+          ];
+        },
+        rebuild: false,
+      },
+    );
+  } catch (err) {
+    if (isCondAbort(err)) return;
+    const message = userError(err);
+    if (message === null) throw err;
+    return fail(message);
+  }
+  if (!last) {
+    await enqueue(ctx.env.JOBS, [{ type: "file-import", jobId: job.id }]);
+    return;
+  }
+  await cleanUp();
+  if (plus(counts).imported > 0) await enqueueRebuild(ctx, job.userId);
 }
 
 interface Candidate {
@@ -162,20 +491,30 @@ interface Candidate {
   sets: Omit<ReturnType<typeof setJson>, "workout_id" | "id" | "created_at" | "updated_at" | "user_id">[];
 }
 
-/** Duplicate check and one write for every imported session; then a queued rebuild. */
+/** The request's batch, or the consumer's (`jobBatch`): the same `read`/`write` shape. */
+type Batch = Pick<AuthedBatch, "userId" | "read" | "write">;
+
+type Written = { imported: number; duplicates: number; sets: number };
+
+/**
+ * Duplicate check and one write for every imported session; then a queued rebuild unless `opts.rebuild` is false.
+ * `pre` and `opts.post` (built from the counts) ride in the same write batch, even when nothing is imported.
+ */
 async function write(
   ctx: Ctx,
-  authed: AuthedBatch,
+  authed: Batch,
   tz: string,
   candidates: readonly Candidate[],
   pre: readonly Stmt[],
-): Promise<{ imported: number; duplicates: number; sets: number; importedIds: Set<string> }> {
+  opts: { post?: (w: Written) => Stmt[]; rebuild?: boolean } = {},
+): Promise<Written & { importedIds: Set<string> }> {
   const db = ctx.db;
   const uid = authed.userId;
   const now = ctx.clock.now();
   const out = { imported: 0, duplicates: 0, sets: 0, importedIds: new Set<string>() };
   if (candidates.length === 0) {
-    if (pre.length > 0) await authed.write(...(pre as [Stmt, ...Stmt[]]));
+    const stmts = [...pre, ...(opts.post?.(out) ?? [])];
+    if (stmts.length > 0) await authed.write(...(stmts as [Stmt, ...Stmt[]]));
     return out;
   }
   const times = candidates.map((c) => c.startedAt);
@@ -262,8 +601,9 @@ async function write(
     if (revived.length > 0) stmts.push(repo.deleteSetsOf(db, uid, revived));
     stmts.push(...repo.insertSets(db, setRows));
   }
+  stmts.push(...(opts.post?.(out) ?? []));
   if (stmts.length > 0) await authed.write(...(stmts as [Stmt, ...Stmt[]]));
-  if (rows.length > 0) await enqueueRebuild(ctx, uid);
+  if (rows.length > 0 && opts.rebuild !== false) await enqueueRebuild(ctx, uid);
   return out;
 }
 
@@ -298,13 +638,19 @@ const rowOf = (w: WorkoutRow) => ({
   deleted_at: w.deletedAt,
 });
 
+/**
+ * Strong, Hevy and FitNotes sessions (already date-checked, with their ids): the duplicate check, then names for the
+ * sessions that will be written (Python resolved names only for sessions that were not duplicates; resolving all of
+ * them could create a custom exercise for a name seen only in a duplicate), then one write.
+ */
 async function importLifting(
   ctx: Ctx,
-  authed: AuthedBatch,
+  authed: Batch,
   tz: string,
-  parsed: ReturnType<typeof parseLifting>,
+  sessions: readonly { s: LiftingSession; id: string }[],
   customs: readonly { id: string; name: string }[],
-) {
+  extra: { pre: Stmt[]; post: (c: Counts) => Stmt[]; rebuild: boolean },
+): Promise<Counts> {
   const now = ctx.clock.now();
   const uid = authed.userId;
   const byName = new Map(customs.map((c) => [c.name.trim().toLowerCase(), `${CUSTOM_PREFIX}${c.id}`]));
@@ -326,24 +672,14 @@ async function importLifting(
     resolved.set(name, found);
     return found;
   };
-  const problems = [...parsed.problems];
-  const candidates: Candidate[] = [];
-  // Python resolved names only for sessions that were not duplicates; resolving all of them here can create a
-  // custom exercise for a name seen only in a duplicate session, so names are resolved after the check below.
-  const sessions: { s: LiftingSession; id: string }[] = [];
-  for (const s of parsed.sessions) {
-    const year = Number(new Date(s.startedAt + s.offsetMin * 60_000).toISOString().slice(0, 4));
-    if (s.startedAt > now + 10 * 60_000 || year < 1990) {
-      problems.push(
-        `Session on ${new Date(s.startedAt + s.offsetMin * 60_000).toISOString().slice(0, 10)} has an impossible date.`,
-      );
-      continue;
-    }
-    sessions.push({ s, id: await uuid5(NAMESPACE, `${uid}:strength:${pyIsoUtc(s.startedAt)}`) });
-  }
-  // Duplicate check first (one read), then names for the sessions that will be written.
+  const counts = (w: Written): Counts => ({
+    imported: w.imported,
+    duplicates: sessions.length - w.imported,
+    sets: w.sets,
+    newExercises: created.map((c) => c.name),
+  });
   const db = ctx.db;
-  let res = { imported: 0, duplicates: 0, sets: 0 };
+  const candidates: Candidate[] = [];
   if (sessions.length > 0) {
     const times = sessions.map((x) => x.s.startedAt);
     const [, existing, window] = await authed.read(
@@ -355,7 +691,7 @@ async function importLifting(
     );
     const live = window.filter((w) => w.discipline === "strength").map((w) => w.startedAt);
     const byId = new Map(existing.map((w) => [w.id, w]));
-    const fresh: typeof sessions = [];
+    const fresh: { s: LiftingSession; id: string }[] = [];
     for (const x of sessions) {
       const old = byId.get(x.id);
       const clash = live.some((t) => t >= x.s.startedAt - WINDOW_MS && t <= x.s.startedAt + WINDOW_MS);
@@ -396,7 +732,10 @@ async function importLifting(
         }),
       });
     }
-    const pre = repo.insertCustoms(
+  }
+  const pre = [
+    ...extra.pre,
+    ...repo.insertCustoms(
       db,
       created.map((c) => ({
         id: c.id,
@@ -415,18 +754,11 @@ async function importLifting(
         cue: "Imported - edit it to set the muscles and cue.",
         archived: false,
       })),
-    );
-    const w = await write(ctx, authed, tz, candidates, pre);
-    res = { imported: w.imported, duplicates: sessions.length - w.imported, sets: w.sets };
-  }
-  return {
-    format: parsed.format,
-    found: parsed.sessions.length,
-    imported: res.imported,
-    duplicates: res.duplicates,
-    sets: res.sets,
-    new_exercises: created.map((c) => c.name).slice(0, 50),
-    problems: problems.slice(0, 50),
-    more_problems: Math.max(0, problems.length - 50),
-  };
+    ),
+  ];
+  const w = await write(ctx, authed, tz, candidates, pre, {
+    post: (x) => extra.post(counts(x)),
+    rebuild: extra.rebuild,
+  });
+  return counts(w);
 }

@@ -217,7 +217,7 @@ export function check(s: ParsedSession, now: number): string | null {
 export const problemFor = (s: ParsedSession, reason: string) =>
   `Session on ${isoDate(s.startedAt, s.offsetMin)} ${reason}.`;
 
-function sniff(filename: string, data: Uint8Array): "fit" | "gpx" | "csv" {
+export function sniff(filename: string, data: Uint8Array): "fit" | "gpx" | "csv" {
   const name = filename.toLowerCase();
   const fitTag = String.fromCharCode(...data.subarray(8, 12));
   if (name.endsWith(".fit") || fitTag === ".FIT") return "fit";

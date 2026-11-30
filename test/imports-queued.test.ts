@@ -1,0 +1,194 @@
+/**
+ * Workout file imports too large to parse inside a request (training imports.ts, DESIGN.md §13): staged in R2, then
+ * parsed and written by `file-import` queue messages, each held to the Free plan's D1 budget, with the same counts
+ * the inline answer has, exactly once however often a message is delivered.
+ */
+import { createExecutionContext, env } from "cloudflare:test";
+import { and, eq } from "drizzle-orm";
+import { describe, expect, it } from "vitest";
+import { type Ctx, createCtx } from "../src/ctx.ts";
+import { customExercises, importJobs, notifications, workouts } from "../src/db/schema/index.ts";
+import { loadConfig } from "../src/env.ts";
+import { d1Budget } from "../src/lib/plan.ts";
+import {
+  fileImportSlice,
+  INLINE_FILE_BYTES,
+  importFile,
+  importStatus,
+  WRITE_SESSIONS,
+} from "../src/modules/training/imports.ts";
+import { authedBatch, seedUser, testDb } from "./fixtures/db.ts";
+import { person } from "./fixtures/game.ts";
+import { api, jsonOf } from "./fixtures/http.ts";
+import { upload } from "./fixtures/training.ts";
+import { type RecordingQueue, recordingQueue } from "./jobs/helpers.ts";
+
+const FREE = d1Budget("free");
+const DAY = 86_400_000;
+type Json = Record<string, unknown>;
+
+/** A context whose queue is `queue`, so no message reaches the test worker's own consumer. */
+function queuedCtx(queue: RecordingQueue): Ctx {
+  const cfg = loadConfig(env);
+  if (!cfg.ok) throw new Error(cfg.reasons.join("; "));
+  return createCtx({ ...env, JOBS: queue as unknown as Queue }, cfg.config, createExecutionContext(), "t");
+}
+
+function request(filename: string, text: string, fields: Record<string, string> = {}): Request {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) form.append(k, v);
+  form.append("file", new Blob([new TextEncoder().encode(text)]), filename);
+  return new Request("https://api.pacestreak.test/v1/workouts/import", { method: "POST", body: form });
+}
+
+/** Runs every `file-import` message the import sends, each as its own invocation on a fresh context. */
+async function drain(queue: RecordingQueue, redeliver = false): Promise<number> {
+  let n = 0;
+  for (let i = 0; i < queue.messages.length; i++) {
+    const msg = queue.messages[i];
+    if (msg?.type !== "file-import") continue;
+    const ctx = queuedCtx(queue);
+    await fileImportSlice(ctx, msg.jobId);
+    expect(ctx.stats.statements, `message ${n}`).toBeLessThanOrEqual(FREE);
+    // Delivered twice: the copy moves the job on or finds nothing to do; it never writes a slice twice.
+    if (redeliver) {
+      const again = queuedCtx(queue);
+      await fileImportSlice(again, msg.jobId);
+      expect(again.stats.statements, `message ${n} again`).toBeLessThanOrEqual(FREE);
+    }
+    n++;
+  }
+  return n;
+}
+
+/** Activity CSV: one session a day back from yesterday, long notes so the file passes the inline limit. */
+function activityCsv(sessions: number): string {
+  const note = "Easy aerobic run along the river, ".repeat(12);
+  const rows = Array.from({ length: sessions }, (_, i) => {
+    const day = new Date(Date.now() - (i + 1) * DAY).toISOString().slice(0, 10);
+    return `${day},Running,0:30:00,5,Run ${i},${note}`;
+  });
+  return `date,type,duration,distance,title,notes\n${rows.join("\n")}\n`;
+}
+
+/** A Strong export: `sessions` workouts of 20 sets, three exercises not in the library. */
+function strongCsv(sessions: number): string {
+  const head =
+    "Date;Workout Name;Duration;Exercise Name;Set Order;Weight;Reps;Distance;Seconds;Notes;Workout Notes;RPE";
+  const rows: string[] = [];
+  for (let w = 0; w < sessions; w++) {
+    const when = new Date(Date.UTC(2024, 0, 1, 18) + w * DAY).toISOString().slice(0, 19).replace("T", " ");
+    for (let k = 0; k < 20; k++) {
+      const exercise = k < 15 ? "Bench Press (Barbell)" : `Mystery Press ${k % 3}`;
+      rows.push(`${when};Push;1h;${exercise};${k + 1};60;5;0;0;;;`);
+    }
+  }
+  return `${head}\n${rows.join("\n")}\n`;
+}
+
+describe("queued workout file imports", () => {
+  it("a large activity CSV is staged, then written in budgeted slices with the inline answer's counts", async () => {
+    const { db } = testDb();
+    const user = await seedUser(db);
+    const csv = activityCsv(2 * WRITE_SESSIONS + 100);
+    expect(csv.length).toBeGreaterThan(INLINE_FILE_BYTES);
+    const queue = recordingQueue();
+    const ctx = queuedCtx(queue);
+    const res = (await importFile(ctx, authedBatch(ctx.db, user), request("runs.csv", csv))) as Json;
+    expect(res).toMatchObject({ found: 0, imported: 0, duplicates: 0, queued: true });
+    expect(ctx.stats.statements).toBeLessThanOrEqual(FREE);
+    const jobId = res.job_id as string;
+
+    // The parse, then three slices of WRITE_SESSIONS, every message delivered twice.
+    expect(await drain(queue, true)).toBeGreaterThanOrEqual(2);
+    const status = await importStatus(queuedCtx(recordingQueue()), authedBatch(db, user), jobId);
+    expect(status).toMatchObject({
+      status: "done",
+      error: null,
+      result: { format: "csv", found: 600, imported: 600, duplicates: 0, problems: [], more_problems: 0 },
+    });
+    const rows = await db.select({ id: workouts.id }).from(workouts).where(eq(workouts.userId, user.userId));
+    expect(rows).toHaveLength(600);
+    const note = await db
+      .select()
+      .from(notifications)
+      .where(and(eq(notifications.userId, user.userId), eq(notifications.kind, "import_done")));
+    expect(note.map((n) => n.title)).toEqual(["Your import is done"]);
+    // The staged file and its parsed sessions are gone.
+    const [job] = await db.select().from(importJobs).where(eq(importJobs.id, jobId));
+    expect(await env.STAGING.head(job?.objectKey ?? "")).toBeNull();
+    expect(await env.STAGING.head(`${job?.objectKey}.parsed`)).toBeNull();
+
+    // The same file again: every session is a duplicate.
+    const second = recordingQueue();
+    const ctx2 = queuedCtx(second);
+    const again = (await importFile(ctx2, authedBatch(ctx2.db, user), request("runs.csv", csv))) as Json;
+    await drain(second);
+    expect(await importStatus(ctx2, authedBatch(db, user), again.job_id as string)).toMatchObject({
+      status: "done",
+      result: { found: 600, imported: 0, duplicates: 600 },
+    });
+  }, 120_000);
+
+  it("a large Strong export creates its custom exercises once across slices", async () => {
+    const { db } = testDb();
+    const user = await seedUser(db);
+    const csv = strongCsv(WRITE_SESSIONS + 50);
+    expect(csv.length).toBeGreaterThan(INLINE_FILE_BYTES);
+    const queue = recordingQueue();
+    const ctx = queuedCtx(queue);
+    const res = (await importFile(ctx, authedBatch(ctx.db, user), request("strong.csv", csv))) as Json;
+    expect(res.queued).toBe(true);
+    // The parse, then two slices of WRITE_SESSIONS.
+    expect(await drain(queue)).toBe(3);
+    const status = (await importStatus(ctx, authedBatch(db, user), res.job_id as string)) as unknown as {
+      result: Json;
+    };
+    expect(status.result).toMatchObject({
+      format: "strong",
+      found: WRITE_SESSIONS + 50,
+      imported: WRITE_SESSIONS + 50,
+      duplicates: 0,
+      sets: (WRITE_SESSIONS + 50) * 20,
+    });
+    expect([...(status.result.new_exercises as string[])].sort()).toEqual([
+      "Mystery Press 0",
+      "Mystery Press 1",
+      "Mystery Press 2",
+    ]);
+    const customs = await db.select().from(customExercises).where(eq(customExercises.userId, user.userId));
+    expect(customs).toHaveLength(3);
+  }, 120_000);
+
+  it("an unreadable large file fails the job with the inline route's message", async () => {
+    const { db } = testDb();
+    const user = await seedUser(db);
+    const queue = recordingQueue();
+    const ctx = queuedCtx(queue);
+    const bad = `<gpx><trk><trkseg>${"<trkpt lat='1' lon='2'>".repeat(20_000)}`;
+    const res = (await importFile(ctx, authedBatch(ctx.db, user), request("broken.gpx", bad))) as Json;
+    await drain(queue);
+    expect(await importStatus(ctx, authedBatch(db, user), res.job_id as string)).toMatchObject({
+      status: "failed",
+      error: "That GPX file could not be read.",
+      result: null,
+    });
+  });
+
+  it("over HTTP: the large upload answers queued within budget, and only its owner sees the job", async () => {
+    const me = await person();
+    const other = await person();
+    const res = await upload(me.token, "/v1/workouts/import", { name: "runs.csv", data: activityCsv(600) });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(Number(res.headers.get("X-D1-Statements"))).toBeLessThanOrEqual(FREE);
+    const body = await jsonOf<Json>(res);
+    expect(body).toMatchObject({ queued: true, imported: 0, found: 0 });
+    const mine = await api(`/v1/workouts/import/${body.job_id}`, { token: me.token });
+    expect(mine.status).toBe(200);
+    expect(["queued", "running", "done"]).toContain((await jsonOf<Json>(mine)).status);
+    expect((await api(`/v1/workouts/import/${body.job_id}`, { token: other.token })).status).toBe(404);
+    // A small file is still answered inline, exactly as before.
+    const small = await upload(me.token, "/v1/workouts/import", { name: "one.csv", data: activityCsv(1) });
+    expect(await jsonOf<Json>(small)).toMatchObject({ format: "csv", found: 1, imported: 1, duplicates: 0 });
+  });
+});

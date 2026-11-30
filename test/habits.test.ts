@@ -9,6 +9,7 @@ import { habitLogs, sessions, trashItems } from "../src/db/schema/index.ts";
 import { addDays } from "../src/lib/time.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
 import * as game from "../src/modules/game/service.ts";
+import { BACKFILL_DAYS, MAX_HABITS } from "../src/modules/habits/schemas.ts";
 import * as habits from "../src/modules/habits/service.ts";
 import { actionUrl, sign } from "../src/modules/habits/service.ts";
 import * as insights from "../src/modules/insights/service.ts";
@@ -16,6 +17,7 @@ import { authedBatch, testDb } from "./fixtures/db.ts";
 import { person } from "./fixtures/game.ts";
 import { seedHeavyUser } from "./fixtures/heavy-user.ts";
 import { api, BASE, expectRoundTrips, jsonOf, randomIp } from "./fixtures/http.ts";
+import { upload } from "./fixtures/training.ts";
 import { jobCtx } from "./jobs/helpers.ts";
 
 const TODAY = () => new Date().toISOString().slice(0, 10);
@@ -132,6 +134,84 @@ describe("habit route budgets", () => {
     await insights.insights(i, authedBatch(i.db, principal));
     expect(i.stats.roundTrips).toBe(1);
   }, 120_000);
+});
+
+describe("habit bulk writes on the Free plan's statement budget", () => {
+  const statements = (res: Response) => Number(res.headers.get("X-D1-Statements"));
+  /** A wide CSV: one column per habit, `days` days back from yesterday, every day done. */
+  const wideCsv = (habits: number, days: number) => {
+    const names = Array.from({ length: habits }, (_, i) => `Habit ${i}`);
+    const rows = Array.from({ length: days }, (_, d) =>
+      [addDays(TODAY(), -1 - d), ...names.map(() => "1")].join(","),
+    );
+    return `${["Date", ...names].join(",")}\n${rows.join("\n")}\n`;
+  };
+  const importCsv = (token: string, csv: string) =>
+    upload(
+      token,
+      "/v1/habits/import",
+      { name: "habits.csv", data: csv, type: "text/csv" },
+      { dry_run: "false" },
+    );
+
+  it("an import, a reorder and a backfill cost about the same statements for one row as for the most allowed", async () => {
+    const small = await person();
+    const big = await person();
+    const one = await importCsv(small.token, wideCsv(1, 1));
+    expect(one.status, await one.clone().text()).toBe(200);
+    const all = await importCsv(big.token, wideCsv(MAX_HABITS, BACKFILL_DAYS));
+    expect(all.status, await all.clone().text()).toBe(200);
+    expect((await jsonOf<{ imported_days: number }>(all.clone())).imported_days).toBe(
+      MAX_HABITS * BACKFILL_DAYS,
+    );
+    // The habits and their logs are one statement each; what the recompute writes (badges) may add one or two.
+    expect(statements(all)).toBeLessThanOrEqual(statements(one) + 2);
+
+    const list = await jsonOf<Habit[]>(await api("/v1/habits", { token: big.token }));
+    expect(list).toHaveLength(MAX_HABITS);
+    const ids = list.map((h) => h.id).reverse();
+    const reorderOne = await api("/v1/habits/order", {
+      token: big.token,
+      method: "PUT",
+      json: { ids: ids.slice(0, 1) },
+    });
+    // The schema's maximum: every id three times; the last position of each wins.
+    const reorderAll = await api("/v1/habits/order", {
+      token: big.token,
+      method: "PUT",
+      json: { ids: [...ids, ...ids, ...ids] },
+    });
+    expect(reorderAll.status).toBe(204);
+    expect(statements(reorderAll)).toBe(statements(reorderOne));
+    const after = await jsonOf<Habit[]>(await api("/v1/habits", { token: big.token }));
+    expect(after.map((h) => h.id)).toEqual(ids);
+
+    // A backfill sent newest first moves the start back on every day; it is still one statement for it.
+    const habit = ids[0] as string;
+    const days = (n: number, amount: number) =>
+      Array.from({ length: n }, (_, d) => ({ date: addDays(TODAY(), -d), amount }));
+    const fillOne = await api(`/v1/habits/${habit}/days`, {
+      token: big.token,
+      method: "PUT",
+      json: { days: days(1, 2) },
+    });
+    expect(fillOne.status, await fillOne.clone().text()).toBe(200);
+    const fillAll = await api(`/v1/habits/${habit}/days`, {
+      token: big.token,
+      method: "PUT",
+      json: { days: days(BACKFILL_DAYS + 1, 3) },
+    });
+    expect(fillAll.status, await fillAll.clone().text()).toBe(200);
+    expect(statements(fillAll)).toBeLessThanOrEqual(statements(fillOne) + 2);
+    const clearAll = await api(`/v1/habits/${habit}/days`, {
+      token: big.token,
+      method: "PUT",
+      json: { days: days(BACKFILL_DAYS + 1, 0) },
+    });
+    expect(clearAll.status).toBe(200);
+    const logs = await testDb().db.select().from(habitLogs).where(eq(habitLogs.habitId, habit));
+    expect(logs).toEqual([]);
+  });
 });
 
 describe("habit privacy in the game", () => {

@@ -610,25 +610,33 @@ export async function setDays(
       seen.add(d.date);
       checkDay(d.date, st.today);
     }
-    const stmts: Stmt[] = [];
+    // Three statements at most whatever the number of days (up to BACKFILL_DAYS + 1): the days to clear, the days
+    // to set, and the start moved back to the earliest day set.
+    const gone: string[] = [];
+    const put: [string, string, number][] = [];
+    let earliest: string | null = null;
     for (const d of days) {
       const row = findLog(st, h.id, d.date);
       if (d.amount <= 0) {
         if (row !== undefined && !row.note) {
           dropLog(st, row);
-          stmts.push(repo.deleteLog(ctx.db, h.id, d.date));
+          gone.push(d.date);
         } else if (row !== undefined) {
           row.amount = 0;
-          stmts.push(repo.putLog(ctx.db, { ...row, userId: st.userId, amount: 0 }, false, now));
+          put.push([row.id, d.date, 0]);
         }
         continue;
       }
       const target = row ?? { id: uuid7(now), habitId: h.id, day: d.date, amount: d.amount, note: null };
       if (row === undefined) st.logs.push(target);
       target.amount = d.amount;
-      stmts.push(repo.putLog(ctx.db, { ...target, userId: st.userId }, false, now));
-      stmts.push(...startNoLaterThan(ctx, h, d.date, now));
+      put.push([target.id, d.date, d.amount]);
+      if (earliest === null || d.date < earliest) earliest = d.date;
     }
+    const stmts: Stmt[] = [];
+    if (gone.length > 0) stmts.push(ctx.db.run(repo.deleteLogs(h.id, gone)));
+    if (put.length > 0) stmts.push(ctx.db.run(repo.putLogs(st.userId, h.id, put, now)));
+    if (earliest !== null) stmts.push(...startNoLaterThan(ctx, h, earliest, now));
     return { stmts, result: h };
   });
 }
@@ -651,12 +659,15 @@ export async function unsnooze(ctx: Ctx, authed: AuthedBatch, habitId: string): 
   if (rows.length === 0) throw notFound("Not found");
 }
 
-/** Unknown or foreign ids are skipped silently, as in Python. One write for the whole list. */
+/**
+ * Unknown or foreign ids are skipped silently, as in Python. One write of one statement for the whole list (up to
+ * `MAX_HABITS * 3` ids); an id listed twice takes its last position, as the per-id updates in order did.
+ */
 export async function reorder(ctx: Ctx, authed: AuthedBatch, ids: readonly string[]): Promise<void> {
   if (ids.length === 0) return;
-  const now = ctx.clock.now();
-  const [first, ...rest]: Stmt[] = ids.map((id, i) => repo.setPosition(ctx.db, authed.userId, id, i, now));
-  if (first !== undefined) await authed.write(first, ...rest);
+  const last = new Map(ids.map((id, i) => [id, i] as const));
+  const order = [...last].map(([id, p]) => ({ id, p }));
+  await authed.write(ctx.db.run(repo.setPositions(authed.userId, order, ctx.clock.now())));
 }
 
 // ---- reminder push actions (no session: the signed link is the authorisation) --------------------------------
@@ -756,6 +767,9 @@ export async function importHabits(
     const stmts: Stmt[] = [];
     const known = new Set(st.logs.map((l) => `${l.habitId}|${l.day}`));
     const fresh: [string, string, string, number][] = [];
+    // New habits and moved starts are one statement each, however many habits the file holds (MAX_FILE_HABITS).
+    const created: HabitRow[] = [];
+    const starts: { id: string; day: string }[] = [];
     let position = live.length;
     for (const p of parsed) {
       const days = [...p.days].filter(([d]) => d <= st.today);
@@ -795,10 +809,10 @@ export async function importHabits(
           updatedAt: now,
         };
         st.habits.push(h);
-        const { nameFold: _, ...values } = h;
-        stmts.push(repo.insertHabit(ctx.db, values));
-      } else {
-        stmts.push(...startNoLaterThan(ctx, h, first, now));
+        created.push(h);
+      } else if (first < h.startedOn) {
+        h.startedOn = first;
+        starts.push({ id: h.id, day: first });
       }
       for (const [day, amount] of days) {
         if (known.has(`${h.id}|${day}`)) continue;
@@ -808,6 +822,25 @@ export async function importHabits(
         fresh.push([row.id, h.id, day, amount]);
       }
     }
+    if (created.length > 0)
+      stmts.push(
+        ctx.db.run(
+          repo.insertImportedHabits(
+            st.userId,
+            created.map((c) => ({
+              id: c.id,
+              name: c.name,
+              kind: c.kind,
+              dailyGoal: c.dailyGoal,
+              weeklyTarget: c.weeklyTarget,
+              startedOn: c.startedOn,
+              position: c.position,
+            })),
+            now,
+          ),
+        ),
+      );
+    if (starts.length > 0) stmts.push(ctx.db.run(repo.startManyNoLaterThan(st.userId, starts, now)));
     let chunk: typeof fresh = [];
     let size = 0;
     const flush = () => {

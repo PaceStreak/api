@@ -16,6 +16,7 @@ import {
   type TrashPayload,
   trashItems,
 } from "../../db/schema/index.ts";
+import { fold } from "../../lib/fold.ts";
 
 export type HabitRow = typeof habits.$inferSelect;
 export type HabitInsert = Parameters<typeof withFold<typeof habits>>[1];
@@ -93,6 +94,41 @@ export const updateHabit = (db: Db, userId: string, habitId: string, patch: Habi
     .set({ ...withFoldPatch(habits, patch), updatedAt: now })
     .where(and(eq(habits.id, habitId), eq(habits.userId, userId)));
 
+/**
+ * New habits from an import as ONE statement (`json_each`), however many (`MAX_FILE_HABITS`): the Free plan counts
+ * every statement of a batch against 50 D1 queries per invocation. Columns not listed take their defaults.
+ */
+export const insertImportedHabits = (
+  userId: string,
+  rows: readonly {
+    id: string;
+    name: string;
+    kind: string;
+    dailyGoal: number | null;
+    weeklyTarget: number;
+    startedOn: string;
+    position: number;
+  }[],
+  now: number,
+) =>
+  sql`INSERT INTO habits (id, created_at, updated_at, user_id, name, name_fold, emoji, category, kind, daily_goal,
+      weekly_target, time_of_day, started_on, position)
+    SELECT j.value ->> 'id', ${now}, ${now}, ${userId}, j.value ->> 'name', j.value ->> 'fold', '✨', 'other',
+      j.value ->> 'kind', j.value ->> 'dailyGoal', j.value ->> 'weeklyTarget', 'anytime', j.value ->> 'startedOn',
+      j.value ->> 'position'
+    FROM json_each(${JSON.stringify(rows.map((r) => ({ ...r, fold: fold(r.name) })))}) AS j
+    WHERE true`;
+
+/** `startNoLaterThan` for many habits of `userId` in ONE statement: `starts` maps habit ids to days. */
+export const startManyNoLaterThan = (
+  userId: string,
+  starts: readonly { id: string; day: string }[],
+  now: number,
+) =>
+  sql`UPDATE habits SET started_on = min(started_on, j.value ->> 'day'), updated_at = ${now}
+    FROM json_each(${JSON.stringify(starts)}) AS j
+    WHERE habits.id = j.value ->> 'id' AND habits.user_id = ${userId}`;
+
 /** Moves a habit's start back to `day` when a day before it is filled in. */
 export const startNoLaterThan = (db: Db, habitId: string, day: string, now: number) =>
   db
@@ -124,11 +160,11 @@ export const setSnooze = (
     )
     .returning({ snoozedUntil: habits.snoozedUntil });
 
-export const setPosition = (db: Db, userId: string, habitId: string, position: number, now: number) =>
-  db
-    .update(habits)
-    .set({ position, updatedAt: now })
-    .where(and(eq(habits.id, habitId), eq(habits.userId, userId)));
+/** Every listed habit's position in ONE statement; ids that are not the caller's match nothing. */
+export const setPositions = (userId: string, order: readonly { id: string; p: number }[], now: number) =>
+  sql`UPDATE habits SET position = j.value ->> 'p', updated_at = ${now}
+    FROM json_each(${JSON.stringify(order)}) AS j
+    WHERE habits.id = j.value ->> 'id' AND habits.user_id = ${userId}`;
 
 // ---- log writes -----------------------------------------------------------------------------------------------
 
@@ -166,6 +202,25 @@ export const addToLog = (
 
 export const deleteLog = (db: Db, habitId: string, day: string) =>
   db.delete(habitLogs).where(and(eq(habitLogs.habitId, habitId), eq(habitLogs.day, day)));
+
+/** `deleteLog` for many days of one habit in ONE statement. */
+export const deleteLogs = (habitId: string, days: readonly string[]) =>
+  sql`DELETE FROM habit_logs WHERE habit_id = ${habitId} AND day IN (SELECT value FROM json_each(${JSON.stringify(days)}))`;
+
+/**
+ * `putLog` (amount only, the note kept) for many days of one habit in ONE statement: `rows` are `[id, day, amount]`;
+ * the id is used only when the day has no row yet.
+ */
+export const putLogs = (
+  userId: string,
+  habitId: string,
+  rows: readonly (readonly [string, string, number])[],
+  now: number,
+) =>
+  sql`INSERT INTO habit_logs (id, habit_id, user_id, day, amount, note, created_at, updated_at)
+    SELECT j.value ->> '$[0]', ${habitId}, ${userId}, j.value ->> '$[1]', j.value ->> '$[2]', NULL, ${now}, ${now}
+    FROM json_each(${JSON.stringify(rows)}) AS j WHERE true
+    ON CONFLICT (habit_id, day) DO UPDATE SET amount = excluded.amount, updated_at = ${now}`;
 
 /**
  * Many new logs in one statement: `rows` is a JSON array of `[id, habit_id, day, amount]`, so any number of rows
@@ -241,6 +296,7 @@ export const deleteRoutine = (db: Db, userId: string, routineId: string) =>
 
 const U = "u";
 const H = "h";
+const JSON_ROWS = "json_each over the request's own rows; each probes a primary key or unique index";
 export const explain: ExplainCase[] = [
   { name: "habits.profileOf", build: (db) => profileOf(db, U) },
   { name: "habits.pausesOf", build: (db) => pausesOf(db, U) },
@@ -253,8 +309,35 @@ export const explain: ExplainCase[] = [
   { name: "habits.startNoLaterThan", build: (db) => startNoLaterThan(db, H, "2026-01-01", 0) },
   { name: "habits.deleteHabit", build: (db) => deleteHabit(db, U, H) },
   { name: "habits.setSnooze", build: (db) => setSnooze(db, U, H, 1, 0, true) },
-  { name: "habits.setPosition", build: (db) => setPosition(db, U, H, 1, 0) },
+  { name: "habits.setPositions", build: () => setPositions(U, [{ id: H, p: 1 }], 0), scanOk: JSON_ROWS },
   { name: "habits.deleteLog", build: (db) => deleteLog(db, H, "2026-01-01") },
+  { name: "habits.deleteLogs", build: () => deleteLogs(H, ["2026-01-01"]) },
+  { name: "habits.putLogs", build: () => putLogs(U, H, [["l", "2026-01-01", 1]], 0), scanOk: JSON_ROWS },
+  {
+    name: "habits.startManyNoLaterThan",
+    build: () => startManyNoLaterThan(U, [{ id: H, day: "2026-01-01" }], 0),
+    scanOk: JSON_ROWS,
+  },
+  {
+    name: "habits.insertImportedHabits",
+    build: () =>
+      insertImportedHabits(
+        U,
+        [
+          {
+            id: H,
+            name: "Read",
+            kind: "check",
+            dailyGoal: null,
+            weeklyTarget: 3,
+            startedOn: "2026-01-01",
+            position: 0,
+          },
+        ],
+        0,
+      ),
+    scanOk: JSON_ROWS,
+  },
   { name: "habits.routinesOf", build: (db) => routinesOf(db, U) },
   { name: "habits.oneRoutine", build: (db) => oneRoutine(db, U, H) },
   { name: "habits.routineCount", build: (db) => routineCount(db, U) },

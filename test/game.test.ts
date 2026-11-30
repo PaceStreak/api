@@ -11,7 +11,7 @@ import { addDays } from "../src/lib/time.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
 import * as game from "../src/modules/game/service.ts";
 import { authedBatch, testDb } from "./fixtures/db.ts";
-import { deleteWorkout, person, putWorkout, setProfile } from "./fixtures/game.ts";
+import { deleteWorkout, person, putWorkout, refreshGameSummaries, setProfile } from "./fixtures/game.ts";
 import { seedHeavyUser } from "./fixtures/heavy-user.ts";
 import { api, expectRoundTrips, jsonOf } from "./fixtures/http.ts";
 import { jobCtx } from "./jobs/helpers.ts";
@@ -134,6 +134,7 @@ describe("game routes", () => {
     const me = await person();
     await setProfile(me.userId, { leaderboardOptIn: true });
     await putWorkout(me.userId, { sets: [] });
+    await refreshGameSummaries();
     const body = await jsonOf<{
       rows: Record<string, unknown>[];
       me: Record<string, unknown> | null;

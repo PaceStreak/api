@@ -28,6 +28,7 @@ export const JobMessageSchema: z.ZodType<JobMessage> = z.discriminatedUnion("typ
   z.object({ type: z.literal("import-slice"), jobId: z.string().min(1) }),
   z.object({ type: z.literal("export-slice"), jobId: z.string().min(1), part: z.int().min(0) }),
   z.object({ type: z.literal("purge"), userIds: ids }),
+  z.object({ type: z.literal("game-summaries") }),
   z.object({
     type: z.literal("merge-slice"),
     source: z.string().min(1),
@@ -94,6 +95,8 @@ function handlerFor(
       return bind(r.get("purge"), m);
     case "merge-slice":
       return bind(r.get("merge-slice"), m);
+    case "game-summaries":
+      return bind(r.get("game-summaries"), m);
   }
 }
 
@@ -134,6 +137,8 @@ export function deadLetterSummary(body: unknown): string {
       return `purge userIds=${idList(m.userIds)}`;
     case "merge-slice":
       return `merge-slice source=${m.source} into=${m.into} from=${m.from}`;
+    case "game-summaries":
+      return "game-summaries";
   }
 }
 

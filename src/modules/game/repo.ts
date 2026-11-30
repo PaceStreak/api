@@ -5,13 +5,14 @@
  * `DELETE` + `INSERT ... SELECT ... GROUP BY`, scoped to the touched dates / exercises / keys by a single JSON
  * parameter (`IN (SELECT value FROM json_each(?))`), so a scope of any size binds one parameter.
  */
-import { and, asc, eq, gte, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, sql } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { ENDURANCE } from "../../catalog/exercises.ts";
 import type { Db } from "../../db/client.ts";
 import type { ExplainCase } from "../../db/explain.ts";
 import {
   customExercises,
+  gameSummary,
   groupMembers,
   personalRecords,
   profiles,
@@ -480,19 +481,17 @@ export const deleteWager = (db: Db, userId: string, weekStart: string) =>
 
 // ---- route reads ----------------------------------------------------------------------------------------------
 
-/** Rarity: onboarded people, and holders per (achievement, tier) across everyone. */
-export const onboardedCount = (db: Db) =>
-  db.select({ n: sql<number>`count(*)` }).from(profiles).where(isNotNull(profiles.onboardedAt));
-
-export const achievementCounts = (db: Db) =>
+/**
+ * Rarity, from the hourly summary (`summaryRefreshStatements`) rather than a count over everyone per request:
+ * `population` and every `ach:<id>:<tier>` row, one primary-key range read.
+ */
+export const raritySummary = (db: Db) =>
   db
-    .select({
-      achievementId: userAchievements.achievementId,
-      tier: userAchievements.tier,
-      n: sql<number>`count(*)`,
-    })
-    .from(userAchievements)
-    .groupBy(userAchievements.achievementId, userAchievements.tier);
+    .select({ key: gameSummary.key, n: gameSummary.n })
+    .from(gameSummary)
+    .where(
+      sql`${gameSummary.key} = 'population' OR (${gameSummary.key} >= 'ach:' AND ${gameSummary.key} < 'ach;')`,
+    );
 
 /** The e1rm candidates of a month, and the best before it per exercise of that month (monthly recap). */
 export const monthLifts = (db: Db, userId: string, first: string, last: string) =>
@@ -625,17 +624,12 @@ export function boardQuery(
   scope: BoardScope,
   opts: { year: number; season: string; groupId: string | null },
 ) {
+  if (scope === "global" || scope === "similar") return cachedBoardSql(viewer, b, scope, opts);
   const col = sql.raw(`s.${BOARDS[b]}`);
   const conds = [socialOk(opts.year), sql`p.gamification_enabled = 1`, notBlocked(viewer)];
   if (b.startsWith("season")) conds.push(sql`s.season_id = ${opts.season}`);
-  if (scope === "global") conds.push(sql`p.leaderboard_opt_in = 1`);
-  else if (scope === "similar") {
-    const mine = sql`coalesce((SELECT weekly_days4w FROM user_stats WHERE user_id = ${viewer}), 0.0)`;
-    conds.push(
-      sql`p.leaderboard_opt_in = 1`,
-      sql`s.weekly_days4w BETWEEN ${mine} - ${SIMILAR_BAND} AND ${mine} + ${SIMILAR_BAND}`,
-    );
-  } else if (scope === "following") {
+  // `following` and `group` are bounded by the viewer's follows or the group's members, so they stay live.
+  if (scope === "following") {
     conds.push(
       sql`(p.user_id = ${viewer} OR p.user_id IN (SELECT followee_id FROM follows
             WHERE follower_id = ${viewer} AND status = 'accepted'))`,
@@ -673,6 +667,92 @@ const boardSql = (viewer: string, col: ReturnType<typeof sql.raw>, conds: Return
     SELECT 1, ranked.*, total.participants FROM ranked, total WHERE ranked.user_id = ${viewer}
     UNION ALL
     SELECT 2, NULL, NULL, NULL, 0, '', 0, 0, 0, 0, 0, 0, total.participants FROM total`;
+
+const BOARD_COLS = sql.raw(`p.user_id, p.handle, p.display_name, p.avatar_hue, p.visibility, p.is_official,
+         p.gamification_enabled, s.level, s.current_streak`);
+
+/**
+ * `global` and `similar` read the hourly ranks (`board_ranks`) instead of ranking every eligible profile per
+ * request. Eligibility, opt-in and blocks are checked live on the rows shown, so someone who left the board or
+ * blocked the viewer disappears at once; ranks, values and the participant count are as of the last rebuild.
+ * `global`: the top 50 is a walk of `(board, pos)` and the viewer's row a primary-key probe. `similar`: ranks are
+ * re-numbered within the viewer's band (live `weekly_days4w`, as before), reading only the band's cached rows.
+ */
+function cachedBoardSql(
+  viewer: string,
+  b: Board,
+  scope: "global" | "similar",
+  opts: { year: number; season: string },
+) {
+  const season = b.startsWith("season") ? sql`c.season_id = ${opts.season}` : sql`1`;
+  const live = sql`${socialOk(opts.year)} AND p.gamification_enabled = 1 AND p.leaderboard_opt_in = 1
+        AND ${notBlocked(viewer)}`;
+  if (scope === "global") {
+    const participants = sql`coalesce((SELECT n FROM game_summary WHERE key = ${`board:${b}`}), 0)`;
+    return sql`WITH eligible AS NOT MATERIALIZED (
+        SELECT ${BOARD_COLS}, c.value AS value, c.rank AS rank, c.pos AS pos
+          FROM board_ranks c JOIN profiles p ON p.user_id = c.user_id JOIN user_stats s ON s.user_id = c.user_id
+         WHERE c.board = ${b} AND ${season} AND ${live}
+      )
+      SELECT * FROM (SELECT 0 AS part, ${ELIGIBLE_COLS}, ${participants} AS participants FROM eligible
+                      ORDER BY pos LIMIT 50)
+      UNION ALL
+      SELECT 1, ${ELIGIBLE_COLS}, ${participants} FROM eligible WHERE eligible.user_id = ${viewer}
+      UNION ALL
+      SELECT 2, NULL, NULL, NULL, 0, '', 0, 0, 0, 0, 0, 0, ${participants}`;
+  }
+  const mine = sql`coalesce((SELECT weekly_days4w FROM user_stats WHERE user_id = ${viewer}), 0.0)`;
+  return sql`WITH band AS (
+      SELECT c.user_id, c.value, c.pos, RANK() OVER (ORDER BY c.value DESC) AS rank
+        FROM board_ranks c
+       WHERE c.board = ${b} AND ${season}
+         AND c.weekly_days4w BETWEEN ${mine} - ${SIMILAR_BAND} AND ${mine} + ${SIMILAR_BAND}
+    ), eligible AS NOT MATERIALIZED (
+      SELECT ${BOARD_COLS}, band.value AS value, band.rank AS rank, band.pos AS pos
+        FROM band JOIN profiles p ON p.user_id = band.user_id JOIN user_stats s ON s.user_id = band.user_id
+       WHERE ${live}
+    ), total AS (SELECT count(*) AS participants FROM band)
+    SELECT * FROM (SELECT 0 AS part, ${ELIGIBLE_COLS}, total.participants FROM eligible, total ORDER BY pos LIMIT 50)
+    UNION ALL
+    SELECT 1, ${ELIGIBLE_COLS}, total.participants FROM eligible, total WHERE eligible.user_id = ${viewer}
+    UNION ALL
+    SELECT 2, NULL, NULL, NULL, 0, '', 0, 0, 0, 0, 0, 0, total.participants FROM total`;
+}
+
+const ELIGIBLE_COLS = sql.raw(`eligible.user_id, eligible.handle, eligible.display_name, eligible.avatar_hue,
+      eligible.visibility, eligible.is_official, eligible.gamification_enabled, eligible.level,
+      eligible.current_streak, eligible.value, eligible.rank`);
+
+/**
+ * The hourly rebuild of everything above, one atomic batch: every board ranked over everyone eligible and opted
+ * in (the live board's filters, minus the viewer's blocks, which reads apply), the participant counts, the rarity
+ * population and holders. Eleven statements; the only place that scans every profile.
+ */
+export function summaryRefreshStatements(db: Db, now: number, opts: { year: number; season: string }) {
+  const ranks = (Object.keys(BOARDS) as Board[]).map((b) => {
+    const col = sql.raw(`s.${BOARDS[b]}`);
+    const seasonal = b.startsWith("season");
+    return db.run(sql`INSERT INTO board_ranks (board, user_id, value, weekly_days4w, rank, pos, season_id)
+      SELECT ${b}, p.user_id, ${col}, s.weekly_days4w, RANK() OVER (ORDER BY ${col} DESC),
+             ROW_NUMBER() OVER (ORDER BY ${col} DESC, p.handle IS NULL, p.handle), ${seasonal ? opts.season : null}
+        FROM profiles p JOIN user_stats s ON s.user_id = p.user_id
+       WHERE ${socialOk(opts.year)} AND p.gamification_enabled = 1 AND p.leaderboard_opt_in = 1
+         AND ${seasonal ? sql`s.season_id = ${opts.season}` : sql`1`}`);
+  });
+  return [
+    db.run(sql`DELETE FROM board_ranks`),
+    db.run(sql`DELETE FROM game_summary`),
+    ...ranks,
+    db.run(sql`INSERT INTO game_summary (key, n, refreshed_at)
+      SELECT 'board:' || board, count(*), ${now} FROM board_ranks GROUP BY board`),
+    db.run(sql`INSERT INTO game_summary (key, n, refreshed_at)
+      SELECT 'population', count(*), ${now} FROM profiles WHERE onboarded_at IS NOT NULL`),
+    db.run(sql`INSERT INTO game_summary (key, n, refreshed_at)
+      SELECT 'ach:' || achievement_id || ':' || coalesce(tier, 'single'), count(*), ${now}
+        FROM user_achievements GROUP BY achievement_id, tier`),
+    db.run(sql`INSERT INTO game_summary (key, n, refreshed_at) VALUES ('refreshed', 1, ${now})`),
+  ];
+}
 
 export const groupMembership = (db: Db, groupId: string, userId: string) =>
   db
@@ -774,7 +854,7 @@ const JSON_SCOPE = "scoped by json_each over the touched values; each value prob
 const D = ["2026-01-01"];
 const EX = ["back-squat"];
 const opts = { year: 2026, season: "2026-Q4", groupId: "g" };
-const RANKS = "a leaderboard ranks every eligible profile by design; the filters bound it to opted-in people";
+const RANKS = "following and group boards rank only the viewer's follows or the group's members";
 
 export const explain: ExplainCase[] = [
   { name: "game.deleteStatDays", build: () => deleteStatDaysSql("u", null) },
@@ -840,23 +920,21 @@ export const explain: ExplainCase[] = [
   { name: "game.deleteRecordsScoped", build: () => deleteRecordsSql("u", ["e1rm:x"]), scanOk: JSON_SCOPE },
   { name: "game.setLearnedHour", build: (db) => setLearnedHour(db, "u", 7, 0) },
   { name: "game.deleteWager", build: (db) => deleteWager(db, "u", "2026-01-05") },
-  {
-    name: "game.onboardedCount",
-    build: (db) => onboardedCount(db),
-    scanOk: "rarity denominator, one count per page",
-  },
-  {
-    name: "game.achievementCounts",
-    build: (db) => achievementCounts(db),
-    scanOk: "rarity across everyone (spec)",
-  },
+  { name: "game.raritySummary", build: (db) => raritySummary(db) },
   { name: "game.monthLifts", build: (db) => monthLifts(db, "u", "2026-01-01", "2026-01-31") },
   { name: "game.liftsBefore", build: () => liftsBeforeSql("u", "2026-01-01", "2026-01-31") },
   { name: "game.progressWorkouts", build: () => progressWorkoutsSql("u", "2026-01-01") },
   { name: "game.progressSets", build: () => progressSetsSql("u", "2026-01-01") },
   { name: "game.progressBody", build: () => progressBodySql("u", "2026-01-01") },
   { name: "game.groupMembership", build: (db) => groupMembership(db, "g", "u") },
-  ...(["global", "similar", "following", "group"] as const).map((scope) => ({
+  // The global board walks the hourly ranks by index: no scan of anyone.
+  { name: "game.board.global", build: () => boardQuery("u", "season_xp", "global", opts) },
+  {
+    name: "game.board.similar",
+    build: () => boardQuery("u", "season_xp", "similar", opts),
+    scanOk: "ranks the viewer's band of the hourly ranks (an index range), not every profile",
+  },
+  ...(["following", "group"] as const).map((scope) => ({
     name: `game.board.${scope}`,
     build: () => boardQuery("u", "season_xp", scope, opts),
     scanOk: RANKS,

@@ -930,6 +930,9 @@ export function registerConsumers(registry: ConsumerRegistry): void {
   registry.register("rebuild-slice", async (ctx, msg) => {
     await rebuild(ctx, msg.userId);
   });
+  registry.register("game-summaries", async (ctx) => {
+    await refreshSummaries(ctx);
+  });
 }
 
 // ---- route services -------------------------------------------------------------------------------------------
@@ -1094,15 +1097,40 @@ function libraryNames(customs: readonly { id: string; name: string }[]): Map<str
 }
 
 export async function achievements(ctx: Ctx, authed: AuthedBatch) {
-  const l = await load(
-    ctx,
-    authed.userId,
-    [repo.onboardedCount(ctx.db), repo.achievementCounts(ctx.db)],
-    authed,
-  );
-  const population = ((l.extra[0] ?? []) as { n: number }[])[0]?.n ?? 0;
-  const counts = (l.extra[1] ?? []) as { achievementId: string; tier: string | null; n: number }[];
+  const l = await load(ctx, authed.userId, [repo.raritySummary(ctx.db)], authed);
+  const { population, counts } = rarityOf((l.extra[0] ?? []) as { key: string; n: number }[]);
   return views.achievementsPayload(snapshotOf(l), l.achievements, population, counts);
+}
+
+/** `population` and `ach:<id>:<tier>` summary rows as the rarity inputs (`single` is an untiered badge). */
+export function rarityOf(rows: readonly { key: string; n: number }[]) {
+  let population = 0;
+  const counts: { achievementId: string; tier: string | null; n: number }[] = [];
+  for (const r of rows) {
+    if (r.key === "population") population = r.n;
+    else if (r.key.startsWith("ach:")) {
+      const cut = r.key.lastIndexOf(":");
+      const tier = r.key.slice(cut + 1);
+      counts.push({ achievementId: r.key.slice(4, cut), tier: tier === "single" ? null : tier, n: r.n });
+    }
+  }
+  return { population, counts };
+}
+
+/**
+ * Rebuilds the cross-user aggregates (rarity, global board ranks) in one atomic batch. Runs from the hourly
+ * `game-summaries` queue message, in its own invocation and D1 budget.
+ */
+export async function refreshSummaries(ctx: Ctx): Promise<void> {
+  const now = ctx.clock.now();
+  const d = new Date(now);
+  await runBatch(
+    ctx.db,
+    repo.summaryRefreshStatements(ctx.db, now, {
+      year: d.getUTCFullYear(),
+      season: seasonId(d.toISOString().slice(0, 10)),
+    }),
+  );
 }
 
 /** GET /me/progress: the series rows are read in the snapshot's batch from a UTC-safe lower bound. */

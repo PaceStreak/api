@@ -47,6 +47,8 @@ export type JobMessage =
   | { type: "import-slice"; jobId: string }
   | { type: "export-slice"; jobId: string; part: number }
   | { type: "purge"; userIds: string[] }
+  /** Rebuilds the cross-user aggregates (rarity, global board ranks): one per hour, from the `stats` slot. */
+  | { type: "game-summaries" }
   | {
       type: "merge-slice";
       source: string;

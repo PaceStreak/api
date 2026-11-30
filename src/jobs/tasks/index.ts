@@ -5,7 +5,14 @@
 import type { Ctx } from "../../ctx.ts";
 import { retryUndelivered } from "../../modules/notifications/service.ts";
 import type { ConsumerRegistry } from "../consumer.ts";
-import { chunk, dispatchDeliver, dispatchJobSlices, dispatchPurge, idsPerSlice } from "../dispatch.ts";
+import {
+  chunk,
+  dispatchDeliver,
+  dispatchJobSlices,
+  dispatchPurge,
+  enqueue,
+  idsPerSlice,
+} from "../dispatch.ts";
 import type { JobName, JobRegistry, Tick } from "../scheduled.ts";
 import { buddyNudges } from "./buddies.ts";
 import type { SlicedJob } from "./common.ts";
@@ -33,6 +40,9 @@ export function registerJobs(registry: JobRegistry): void {
     registry.register(name, async (ctx, tick) => {
       const ids = await job.select(ctx, tick);
       await dispatchJobSlices(tick.queue, name, ids, ctx.cfg.d1Budget);
+      // Hourly with the stats: rebuild rarity and the global boards in a message of their own, so the scan over
+      // everyone has its own invocation and D1 budget instead of the tick's (game service refreshSummaries).
+      if (name === "stats") await enqueue(tick.queue, [{ type: "game-summaries" }]);
       return ids.length;
     });
   }

@@ -17,7 +17,7 @@ import {
 } from "../../src/modules/game/engine/quests.ts";
 import { computeChain, FREEZE_CAP } from "../../src/modules/game/engine/streak.ts";
 import { testDb } from "../fixtures/db.ts";
-import { person, putWorkout, setProfile } from "../fixtures/game.ts";
+import { person, putWorkout, refreshGameSummaries, setProfile } from "../fixtures/game.ts";
 import { api, jsonOf } from "../fixtures/http.ts";
 import { person as onboarded, upload } from "../fixtures/profile.ts";
 import { at, get, HOUR, type Json, put, workout } from "../fixtures/training.ts";
@@ -167,6 +167,7 @@ describe("test_engagement", () => {
       // Python created user_stats through the onboarding request's snapshot; here a recompute does.
       await putWorkout(p.userId, { sets: [] });
     }
+    await refreshGameSummaries();
     const rows = await api("/v1/leaderboards/streak?scope=similar", { token: a.token });
     expect(rows.status).toBe(200);
     const handles = new Set((await jsonOf<{ rows: { handle: string }[] }>(rows)).rows.map((r) => r.handle));

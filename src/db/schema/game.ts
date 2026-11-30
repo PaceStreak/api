@@ -78,6 +78,45 @@ export const userAchievements = sqliteTable(
   ],
 );
 
+/**
+ * Aggregates across everyone, rebuilt hourly (`game-summaries` queue message from the `stats` slot) so no request
+ * scans every user: `population` (onboarded profiles, the rarity denominator), `ach:<id>:<tier>` (holders per
+ * achievement and tier; `single` for untiered), `board:<board>` (participants when the board was ranked) and
+ * `refreshed` (n = 1; when it last ran).
+ */
+export const gameSummary = sqliteTable("game_summary", {
+  key: text().primaryKey(),
+  n: integer().notNull(),
+  refreshedAt: ms().notNull(),
+});
+
+/**
+ * Global leaderboard ranks as of the last summary rebuild: everyone eligible and opted in, ranked per board. Reads
+ * re-check eligibility, opt-in and blocks live, so leaving a board or blocking someone applies at once; values and
+ * ranks are up to an hour old.
+ */
+export const boardRanks = sqliteTable(
+  "board_ranks",
+  {
+    board: text().notNull(),
+    userId: userFk(),
+    value: real().notNull(),
+    /** `user_stats.weekly_days4w` at the rebuild: the `similar` scope's band. */
+    weeklyDays4w: real().notNull(),
+    rank: integer().notNull(),
+    /** Display order: rank, then handle (as the live board sorts), so the top 50 is one index walk. */
+    pos: integer().notNull(),
+    /** The season ranked, for the season boards; null for the others. */
+    seasonId: text(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.board, t.userId] }),
+    index("ix_board_ranks_pos").on(t.board, t.pos),
+    index("ix_board_ranks_band").on(t.board, t.weeklyDays4w),
+    index("ix_board_ranks_user_id").on(t.userId),
+  ],
+);
+
 export const personalRecords = sqliteTable(
   "personal_records",
   {

@@ -8,10 +8,18 @@ import { runBatch, type Stmt } from "../../src/db/batch.ts";
 import { profiles, workoutSets, workouts } from "../../src/db/schema/index.ts";
 import { localParts } from "../../src/lib/time.ts";
 import { uuid7 } from "../../src/lib/uuid7.ts";
-import { recompute, statRefresh } from "../../src/modules/game/service.ts";
+import { recompute, refreshSummaries, statRefresh } from "../../src/modules/game/service.ts";
 import { jobCtx } from "../jobs/helpers.ts";
 import { type SignedIn, signup } from "./auth.ts";
 import { testDb, uniqueEmail } from "./db.ts";
+
+/**
+ * The hourly `game-summaries` rebuild, now: global and similar leaderboards and achievement rarity read its
+ * snapshot, so a test that changes stats or opt-ins runs this before reading them.
+ */
+export async function refreshGameSummaries(): Promise<void> {
+  await refreshSummaries(jobCtx());
+}
 
 export interface Person extends SignedIn {
   handle: string;

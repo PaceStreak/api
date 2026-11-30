@@ -591,10 +591,19 @@ nothing; fix the query.
 
 ## Requests fail with "exceeded CPU" (1102)
 
-Workers Logs `exceededCpu`. The limit is `limits.cpu_ms` (30 s) in
-`wrangler.jsonc`; normal requests use milliseconds, PBKDF2 sign-in about
-25 ms. An import or export that hits it is a bug in the resumable slice code
-(`src/heavy`), not a reason to raise the limit.
+Workers Logs `exceededCpu`. On Workers Free the limit is 10 ms a request and a
+queue message, and `wrangler.jsonc` has no `limits` (Free refuses `cpu_ms`); on
+Paid it is `limits.cpu_ms`. Normal requests use milliseconds, PBKDF2 sign-in
+about 25 ms. Imports are the other known overrun (measured on local workerd):
+- GPX and FIT parse at about 100 ms per MiB, CSV several times that.
+- A workout file over 256 KiB and an account file over 256 KiB go to the
+  queue (`file-import`, `import-slice`). The request only stages them.
+- A queued workout file is still parsed in one message.
+- A habit file (up to 5 MiB) is parsed in the request, because the app
+  previews it before writing.
+
+If these show up on Free, the remedy is Workers Paid or faster readers in
+`src/heavy`, never fewer PBKDF2 iterations.
 
 ## Restoring the database
 
@@ -842,7 +851,10 @@ changed; `terms_version` bumped so every account accepts again). Push to
 Read the current numbers on the linked pages before relying on them; these
 change. Production runs on **Workers Free** (OWNER-DECISIONS 2026-10-19);
 `PLAN` in `wrangler.jsonc` sizes the work to it (`src/lib/plan.ts`). Numbers
-below were read on 2026-10-20.
+below were read on 2026-10-20. How the code keeps every request, cron tick and
+queue message within 45 D1 statements is in CONVENTIONS.md §3 ("The statement
+budget"). `test/jobs/d1-limits.test.ts` holds a busy database's ticks and
+messages to it.
 
 | Product | What matters here | Where to check |
 | --- | --- | --- |

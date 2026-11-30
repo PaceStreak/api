@@ -138,6 +138,49 @@ export async function create(ctx: Ctx, authed: AuthedBatch, input: CreateHabitIn
   `rateLimitGuard(key, limit)` in the same write batch; the guard aborts with
   429 "Slow down - try again in a little while.".
 
+### The statement budget (Workers Free)
+
+D1 counts **every statement of a batch** against 50 queries per invocation on
+Workers Free (1,000 on Paid). A request, a cron tick (all of its jobs
+together) and each queue message (the consumer takes one) may plan to spend
+`ctx.cfg.d1Budget`, 45 on Free (`src/lib/plan.ts`). Round trips are not the
+measure here: one batch of 60 statements fails. The rule is that **the number of
+statements never grows with the data**:
+
+- Reads: fuse bounded selects with `packReads` (`fuse`), and keep only
+  unbounded histories separate.
+- Writes of many rows are one `json_each` statement:
+  `INSERT ... SELECT ... FROM json_each(?)` (`jsonInsert`, `notifyMany`,
+  social `emitManyStatement`, habits `insertImportedHabits`), and
+  `UPDATE t SET ... FROM json_each(?) AS j WHERE t.id = j.value ->> 'id'`
+  for per-row values (habit positions, challenge scores, habit starts). A
+  shared value is `WHERE id IN (SELECT value FROM json_each(?))` (report
+  siblings). Never push one statement per member, participant, habit, day or
+  row.
+- Chunk JSON by **UTF-8 bytes**, up to 1.5 MB per statement, inside D1's
+  2,000,000-byte value limit (training `jsonInsert`/`upsertWorkouts`, game
+  record inserts at 1 MB). Do not chunk by row count: the number of chunks
+  then grows with the history.
+- Cap what a request takes. Use zod `.max()` for request size and a
+  `LIMIT n + 1` read that answers 422 above `n` for data the caller points at
+  (nutrition `copy`, `MAX_COPY_ENTRIES`).
+- Work that cannot fit one invocation goes to the queue, one bounded unit per
+  message:
+  - per-id cron work is a `SlicedJob`, sized by `SLICE_COSTS` (statements per
+    id) and `SLICE_MAX_IDS` (a CPU cap: a challenge goes alone);
+  - long jobs re-enqueue themselves (`import-slice`, `file-import`,
+    `merge-slice`).
+  Make each message idempotent with a guard in its write batch, so a
+  redelivery writes nothing twice: `abortUnless(... offset = ${from})` or
+  `resolved_at IS NULL`, caught with `isCondAbort`. Commit the progress in that
+  same batch.
+- Tests: `api()` fails any request above 45 statements (`X-D1-Statements`).
+  For a route whose input can be large, compare its smallest request with the
+  largest one allowed (test/habits.test.ts, test/nutrition.test.ts).
+  `test/jobs/d1-limits.test.ts` seeds a busy database and holds every cron
+  tick, and every message it sends, to the budget. It also covers a full
+  group's announcement and a full challenge's resolution.
+
 ### Columns and values
 
 - Timestamps are INTEGER epoch ms: always pass `ctx.clock.now()` for

@@ -1,5 +1,5 @@
 /** Admin queries (Python app/admin/router.py). Every list here is admin-only and bounded by a LIMIT. */
-import { and, count, desc, eq, gte, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { withFoldPatch } from "../../db/batch.ts";
 import type { Db } from "../../db/client.ts";
@@ -119,23 +119,30 @@ export const suspendProfile = (db: Db, userId: string, now: number) =>
 export const unsuspendProfile = (db: Db, userId: string, now: number) =>
   db.update(profiles).set({ socialSuspendedAt: null, updatedAt: now }).where(eq(profiles.userId, userId));
 
+/**
+ * Resolves the reports `ids` with one `resolution` text, as ONE statement however many there are (no statement at
+ * all for none): every open report on a target is grouped into the one a moderator acts on, and the Free plan counts
+ * each statement of a batch against 50 D1 queries per request.
+ */
 export const resolveReports = (
   db: Db,
-  ids: string[],
-  r: { status: "actioned" | "dismissed"; by: string; now: number; resolution: (id: string) => string },
+  ids: readonly string[],
+  r: { status: "actioned" | "dismissed"; by: string; now: number; resolution: string },
 ) =>
-  ids.map((id) =>
-    db
-      .update(reports)
-      .set({
-        status: r.status,
-        resolvedBy: r.by,
-        resolvedAt: r.now,
-        resolution: r.resolution(id),
-        updatedAt: r.now,
-      })
-      .where(eq(reports.id, id)),
-  );
+  ids.length === 0
+    ? []
+    : [
+        db
+          .update(reports)
+          .set({
+            status: r.status,
+            resolvedBy: r.by,
+            resolvedAt: r.now,
+            resolution: r.resolution,
+            updatedAt: r.now,
+          })
+          .where(inArray(reports.id, sql`(SELECT value FROM json_each(${JSON.stringify(ids)}))`)),
+      ];
 
 export const insertNotification = (
   db: Db,
@@ -325,7 +332,7 @@ export const explain: ExplainCase[] = [
   {
     name: "admin.resolveReports",
     build: (db) =>
-      resolveReports(db, ["r"], { status: "actioned", by: "u", now: 0, resolution: () => "x" })[0] ??
+      resolveReports(db, ["r"], { status: "actioned", by: "u", now: 0, resolution: "x" })[0] ??
       reportById(db, "r"),
   },
   { name: "admin.searchUsers", build: (db) => searchUsers(db, ""), scanOk: ADMIN },

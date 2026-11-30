@@ -367,6 +367,34 @@ describe("admin users", () => {
 });
 
 describe("admin reports", () => {
+  it("resolving groups every open report on the target in one statement, however many", async () => {
+    const mod = await signupAs("moderator");
+    const target = await signup();
+    const reporter = await signup();
+    const now = Date.now();
+    const rows = Array.from({ length: 60 }, (_, i) => ({
+      id: uuid7(now + i),
+      createdAt: now + i,
+      updatedAt: now + i,
+      reporterId: reporter.userId,
+      reportedUserId: target.userId,
+      targetType: "user" as const,
+      targetId: target.userId,
+      reason: "spam",
+    }));
+    for (let i = 0; i < rows.length; i += 8) await db.insert(reports).values(rows.slice(i, i + 8));
+    const first = rows[0]?.id as string;
+    // `api()` fails the request above the Free plan's statement budget.
+    const res = await api(`/v1/admin/reports/${first}/resolve`, {
+      json: { action: "dismiss" },
+      token: mod.token,
+    });
+    expect([res.status, await res.json()]).toEqual([200, { status: "dismissed", grouped: 59 }]);
+    const after = await db.select().from(reports).where(eq(reports.targetId, target.userId));
+    expect(new Set(after.map((r) => r.status))).toEqual(new Set(["dismissed"]));
+    expect(after.filter((r) => r.resolution === `grouped with ${first}`)).toHaveLength(59);
+  });
+
   it("resolve hides the target, suspends, groups siblings, notifies and audits", async () => {
     const mod = await signupAs("moderator");
     const author = await signup();

@@ -125,12 +125,12 @@ export async function resolveReport(
       status,
       by: mod.id,
       now,
-      resolution: () => body.note || body.action,
+      resolution: body.note || body.action,
     }),
     ...repo.resolveReports(
       ctx.db,
       siblings.map((s) => s.id),
-      { status, by: mod.id, now, resolution: () => `grouped with ${report.id}` },
+      { status, by: mod.id, now, resolution: `grouped with ${report.id}` },
     ),
   );
   let notificationId: string | null = null;

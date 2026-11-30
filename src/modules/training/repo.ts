@@ -53,12 +53,18 @@ const inJson = (col: SQLWrapper, values: readonly unknown[]) =>
 
 // ---- bulk JSON inserts ----------------------------------------------------------------------------------------
 
-/** Bytes of JSON per statement: well inside D1's 2 MB value limit. */
-const CHUNK_CHARS = 512 * 1024;
+/**
+ * UTF-8 bytes of JSON per statement, inside D1's 2,000,000-byte value limit. Measured in bytes, not UTF-16 units, so
+ * the chunks can be this large: the largest sync batch (1 MiB of sets) is three statements instead of nine, which
+ * keeps it within the Free plan's 50 D1 queries per request.
+ */
+const CHUNK_BYTES = 1_500_000;
+const NON_ASCII = /[^\x00-\x7f]/;
+const utf8Length = (s: string) => (NON_ASCII.test(s) ? new TextEncoder().encode(s).length : s.length);
 
 /**
  * `INSERT INTO table (cols) SELECT json_extract(j.value, '$.col'), ... FROM json_each(?) j WHERE true <tail>`,
- * chunked by size. Row keys are the snake_case column names; arrays and objects land as JSON text, booleans as
+ * chunked by UTF-8 size (`CHUNK_BYTES`). Row keys are the snake_case column names; arrays and objects land as JSON text, booleans as
  * 0/1 (`json_extract` semantics). `WHERE true` keeps SQLite's upsert parser happy before `ON CONFLICT`.
  */
 export function jsonInsert(
@@ -82,9 +88,10 @@ export function jsonInsert(
   };
   for (const r of rows) {
     const s = json(r);
-    if (size + s.length > CHUNK_CHARS) flush();
+    const bytes = utf8Length(s);
+    if (size + bytes > CHUNK_BYTES) flush();
     chunk.push(s);
-    size += s.length + 1;
+    size += bytes + 1;
   }
   flush();
   return out;
@@ -283,9 +290,10 @@ export function upsertWorkouts(db: Db, rows: readonly Record<string, unknown>[],
   };
   for (const r of rows) {
     const s = json(r);
-    if (size + s.length > CHUNK_CHARS) flush();
+    const bytes = utf8Length(s);
+    if (size + bytes > CHUNK_BYTES) flush();
     chunk.push(s);
-    size += s.length + 1;
+    size += bytes + 1;
   }
   flush();
   return out;

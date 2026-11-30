@@ -138,6 +138,37 @@ describe("workout writes", () => {
   });
 });
 
+describe("sync on the Free plan's statement budget", () => {
+  it("the largest batch the 1 MiB body limit allows (200 sessions, about 15,000 sets) fits one request", async () => {
+    const me = await person();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const now = Date.now();
+    const ops = (perSession: number) =>
+      Array.from({ length: 200 }, (_, i) => ({
+        op: "put",
+        id: crypto.randomUUID(),
+        client_updated_at: iso(now),
+        workout: {
+          discipline: "strength",
+          started_at: iso(now - (i + 2) * 3_600_000),
+          client_updated_at: iso(now),
+          sets: Array.from({ length: perSession }, (_, k) => ({
+            exercise_id: "bench-press",
+            position: 0,
+            set_index: k,
+            reps: 5,
+          })),
+        },
+      }));
+    let per = 80;
+    while (JSON.stringify({ ops: ops(per) }).length > 1024 * 1024 - 1024) per--;
+    // `api()` fails a request over the Free plan's 45 statements.
+    const res = await api("/v1/workouts/batch", { token: me.token, json: { ops: ops(per) } });
+    expect(res.status, (await res.clone().text()).slice(0, 300)).toBe(200);
+    expect(per * 200).toBeGreaterThan(14_000);
+  }, 120_000);
+});
+
 describe("plans on the Free plan's statement budget", () => {
   it("a shared plan that embeds a routine in every session imports in one request", async () => {
     const me = await person();

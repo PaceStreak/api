@@ -277,14 +277,14 @@ export function emailChangedNotice(oldAddress: string, newAddress: string): Mail
 }
 
 export const sendVerificationEmail = (m: Mailer, to: string, code: string) =>
-  m.send(verificationEmail(to, code));
+  m.send({ ...verificationEmail(to, code), kind: "essential" });
 export const sendPasswordResetEmail = (m: Mailer, to: string, code: string) =>
-  m.send(passwordResetEmail(to, code));
+  m.send({ ...passwordResetEmail(to, code), kind: "essential" });
 export const sendPasswordChangedEmail = (m: Mailer, to: string, frontendUrl: string) =>
-  m.send(passwordChangedEmail(to, frontendUrl));
+  m.send({ ...passwordChangedEmail(to, frontendUrl), kind: "essential" });
 export const sendEmailChangeEmail = (m: Mailer, to: string, code: string) =>
-  m.send(emailChangeEmail(to, code));
+  m.send({ ...emailChangeEmail(to, code), kind: "essential" });
 export const sendEmailChangedNotice = (m: Mailer, oldAddress: string, newAddress: string) =>
-  m.send(emailChangedNotice(oldAddress, newAddress));
+  m.send({ ...emailChangedNotice(oldAddress, newAddress), kind: "essential" });
 export const sendLoginCodeEmail = (m: Mailer, to: string, code: string, device: string) =>
-  m.send(loginCodeEmail(to, code, device));
+  m.send({ ...loginCodeEmail(to, code, device), kind: "essential" });

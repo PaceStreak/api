@@ -75,6 +75,10 @@
     "MAILER": "smtp",
     "SMTP_HOST": "smtp-relay.brevo.com",
     "SMTP_PORT": "587",
+    // The daily send budget (README "Email switch"): Brevo free sends 300 a day; the last 60 are kept for sign-in,
+    // verification, reset and email-change codes and security notices. Reminders, digests and alerts stop first.
+    "MAIL_DAILY_LIMIT": "300",
+    "MAIL_DAILY_RESERVE": "60",
     // "0" turns every email feature off (no sending, recovery codes instead of emailed codes).
     "EMAIL_ENABLED": "1",
     "COOKIE_DOMAIN": "pacestreak.com",

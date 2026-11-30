@@ -94,7 +94,8 @@ describe("test_auth", () => {
     // and the code step is the one that signs in.
     const challenge = await client.call("/v1/auth/login", { json: { email, password: PASSWORD } });
     expect(challenge.status).toBe(200);
-    expectRoundTrips(challenge, 2);
+    // Read, write the challenge, claim the code's mail-budget slot.
+    expectRoundTrips(challenge, 3);
     expect(challenge.headers.getSetCookie()).toEqual([]);
     const ch = await jsonOf<{ mfa_token: string; method: string }>(challenge);
     expect(ch.method).toBe("email");
@@ -327,7 +328,8 @@ describe("auth (rewrite)", () => {
       ...bearer(token),
     });
     expect(res.status).toBe(200);
-    expectRoundTrips(res, 2);
+    // Read, write, then the password-changed notice claims its mail-budget slot.
+    expectRoundTrips(res, 3);
     const fresh = (await jsonOf<{ access_token: string }>(res)).access_token;
     expect((await client.call("/v1/auth/me", bearer(fresh))).status).toBe(200);
     expect((await client.call("/v1/auth/me", bearer(other))).status).toBe(401);

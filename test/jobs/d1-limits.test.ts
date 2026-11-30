@@ -469,6 +469,7 @@ describe("D1 queries per invocation", () => {
     const consumers = createConsumerRegistry();
     registerJobConsumers(consumers);
     registerNotificationConsumers(consumers);
+    game.registerConsumers(consumers);
     const sent: Record<string, number> = {};
     const hour = now - (now % 3_600_000);
     const day = now - (now % DAY);
@@ -507,6 +508,7 @@ describe("D1 queries per invocation", () => {
         if (msg.type === "job-slice") await consumers.get("job-slice")?.(one, msg, meta);
         else if (msg.type === "purge") await consumers.get("purge")?.(one, msg, meta);
         else if (msg.type === "deliver") await consumers.get("deliver")?.(one, msg, meta);
+        else if (msg.type === "game-summaries") await consumers.get("game-summaries")?.(one, msg, meta);
         else throw new Error(`unexpected ${msg.type}`);
         expect(one.stats.statements, `${trigger}: ${JSON.stringify(msg).slice(0, 80)}`).toBeLessThanOrEqual(
           FREE,
@@ -514,7 +516,7 @@ describe("D1 queries per invocation", () => {
       }
     }
     // The work went out in packs: one challenge a message, 500 claimed notes in deliver packs, purges of 50.
-    expect(sent).toMatchObject({ "job-slice:challenges": 120, purge: 2 });
+    expect(sent).toMatchObject({ "job-slice:challenges": 120, purge: 2, "game-summaries": 1 });
     expect(sent.deliver).toBeGreaterThanOrEqual(25);
     // The hourly tick resolved nothing inline: every challenge went out alone and is resolved by now.
     const open = await db

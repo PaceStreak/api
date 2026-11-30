@@ -16,7 +16,7 @@ import { BUCKETS } from "../../lib/ratelimit.ts";
 import { addDays, daysBetween, localDate, toWire, weekStart, zone } from "../../lib/time.ts";
 import { uuid7 } from "../../lib/uuid7.ts";
 import { jointStreak, type MainChain, mainChainsFor } from "../game/service.ts";
-import { dispatchNotified, type NotifyResult, notify } from "../notifications/service.ts";
+import { dispatchNotified, type NotifyResult, notify, notifyMany } from "../notifications/service.ts";
 import {
   cleanText,
   codePoints,
@@ -1071,23 +1071,30 @@ export async function postAnnouncement(
       updatedAt: now,
     }),
   );
-  const first = stmts.length;
-  for (const m of others)
+  // Every member's inbox row in ONE statement however big the group (up to MAX_MEMBERS): the Free plan counts each
+  // statement of a batch against 50 D1 queries per invocation. Delivery fans out as `deliver` messages of
+  // DELIVER_IDS notes, each bounded by its own invocation's budgets (notifications `deliver`).
+  const title = `${group.name}: ${codePoints(text, 80)}`;
+  const long = Array.from(text).length > 80 ? text : null;
+  if (others.length > 0)
     stmts.push(
-      notify(ctx, {
-        userId: m.userId,
-        kind: "group_announcement",
-        category: "groups",
-        title: `${group.name}: ${codePoints(text, 80)}`,
-        body: Array.from(text).length > 80 ? text : null,
-        url: `/groups/${group.id}`,
-        actorId: uid,
-        data: { group_id: group.id },
-        dedupeKey: `announce:${id}`,
-      }),
+      notifyMany(
+        ctx,
+        others.map((m) => ({
+          userId: m.userId,
+          kind: "group_announcement",
+          category: "groups" as const,
+          title,
+          body: long,
+          url: `/groups/${group.id}`,
+          actorId: uid,
+          data: { group_id: group.id },
+          dedupeKey: `announce:${id}`,
+        })),
+      ),
     );
   const res = await limitedWrite(ctx, authed, BUCKETS.announce, group.id, stmts);
-  dispatchNotified(ctx, ...(res.slice(first) as NotifyResult[]));
+  if (others.length > 0) dispatchNotified(ctx, res[res.length - 1] as NotifyResult);
   const author = authorRows[0];
   return {
     id,

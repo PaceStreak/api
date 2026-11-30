@@ -138,7 +138,10 @@ export function hrSummary(samples: readonly Sample[]): [number | null, number | 
     weighted += b1 * dt;
   }
   const avg = total ? pyRound(weighted / total) : pyRound(good.reduce((n, [, b]) => n + b, 0) / good.length);
-  return [avg, Math.max(...good.map(([, b]) => b))];
+  // A loop, not `Math.max(...)`: a long FIT file has hundreds of thousands of samples, past the argument limit.
+  let max = first[1];
+  for (const [, b] of good) if (b > max) max = b;
+  return [avg, max];
 }
 
 const ZONE_FLOORS = [0.5, 0.6, 0.7, 0.8, 0.9];

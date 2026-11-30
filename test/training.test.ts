@@ -8,6 +8,7 @@ import { EXERCISES } from "../src/catalog/exercises.ts";
 import { sessions, workouts } from "../src/db/schema/index.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
 import * as game from "../src/modules/game/service.ts";
+import { hrSummary } from "../src/modules/training/importers.ts";
 import { pyIsoUtc, uuid5 } from "../src/modules/training/imports.ts";
 import { matchExercise } from "../src/modules/training/lifting.ts";
 import { MAX_PER_WEEK, MAX_WEEKS } from "../src/modules/training/schemas.ts";
@@ -167,6 +168,12 @@ describe("import helpers", () => {
     expect(await uuid5("6ba7b810-9dad-11d1-80b4-00c04fd430c8", "python.org")).toBe(
       "886313e1-3b8a-5372-9b90-0c9aee199e5d",
     );
+  });
+
+  it("summarise a 48-hour heart-rate stream without running out of call stack", () => {
+    // One sample a second for two days: a long FIT file. `Math.max(...)` over it threw a RangeError (a 500).
+    const samples = Array.from({ length: 172_800 }, (_, i) => [i * 1000, 100 + (i % 90)] as const);
+    expect(hrSummary(samples)).toEqual([expect.any(Number), 189]);
   });
 
   it("match library names the way the Python matcher did", () => {

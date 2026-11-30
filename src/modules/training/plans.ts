@@ -7,9 +7,10 @@ import { and, eq } from "drizzle-orm";
 import { DISCIPLINE_IDS, EXERCISE_BY_ID, ROUTINE_TEMPLATE_BY_ID } from "../../catalog/exercises.ts";
 import { type CatalogPlanTemplate, PLAN_TEMPLATE_BY_ID } from "../../catalog/plan-templates.ts";
 import type { Ctx } from "../../ctx.ts";
-import { type AuthedBatch, type Stmt, withFold } from "../../db/batch.ts";
-import { type PlanSession, routines, trainingPlans } from "../../db/schema/index.ts";
+import type { AuthedBatch, Stmt } from "../../db/batch.ts";
+import { type PlanSession, type routines, trainingPlans } from "../../db/schema/index.ts";
 import { conflict, HttpError, notFound } from "../../lib/errors.ts";
+import { fold } from "../../lib/fold.ts";
 import { addDays, daysBetween, localDate, toWire, weekStart } from "../../lib/time.ts";
 import { uuid7 } from "../../lib/uuid7.ts";
 import { buildRacePlan, RacePlanError } from "./race.ts";
@@ -182,15 +183,23 @@ const dumpSession = (s: Record<string, unknown>): PlanSession => {
 
 type NameRow = { id: string; name: string };
 
-/** Finds the oldest routine with a matching name or plans a new one, in a batch's statements. */
+/**
+ * Finds the oldest routine with a matching name or plans a new one. The new ones are written as one `json_each`
+ * insert (`stmts`), however many a plan embeds: a shared plan may hold 364 sessions, and the Free plan counts every
+ * statement of a batch against 50 D1 queries per request.
+ */
 class Routines {
-  readonly stmts: Stmt[] = [];
+  private readonly rows: Record<string, unknown>[] = [];
   private made = new Map<string, string>();
   constructor(
     private readonly ctx: Ctx,
     private readonly userId: string,
     private readonly existing: readonly NameRow[],
   ) {}
+
+  get stmts(): Stmt[] {
+    return repo.jsonInsert("routines", ROUTINE_COLUMNS, this.rows).map((q) => this.ctx.db.run(q));
+  }
 
   id(
     key: string,
@@ -208,23 +217,37 @@ class Routines {
     if (id === undefined) {
       const now = this.ctx.clock.now();
       id = uuid7(now);
-      this.stmts.push(
-        this.ctx.db.insert(routines).values(
-          withFold(routines, {
-            id,
-            userId: this.userId,
-            createdAt: now,
-            updatedAt: now,
-            position: 0,
-            ...create(),
-          }),
-        ),
-      );
+      const r = create();
+      this.rows.push({
+        id,
+        user_id: this.userId,
+        created_at: now,
+        updated_at: now,
+        position: 0,
+        name: r.name,
+        name_fold: fold(r.name),
+        discipline: r.discipline,
+        notes: r.notes,
+        items: r.items,
+      });
     }
     this.made.set(key, id);
     return id;
   }
 }
+
+const ROUTINE_COLUMNS = [
+  "id",
+  "user_id",
+  "created_at",
+  "updated_at",
+  "position",
+  "name",
+  "name_fold",
+  "discipline",
+  "notes",
+  "items",
+] as const;
 
 function fromTemplate(r: Routines, t: CatalogPlanTemplate): PlanSession[][] {
   return t.weeks.map((week) =>

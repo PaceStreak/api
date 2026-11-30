@@ -10,10 +10,13 @@ import { uuid7 } from "../src/lib/uuid7.ts";
 import * as game from "../src/modules/game/service.ts";
 import { pyIsoUtc, uuid5 } from "../src/modules/training/imports.ts";
 import { matchExercise } from "../src/modules/training/lifting.ts";
+import { MAX_PER_WEEK, MAX_WEEKS } from "../src/modules/training/schemas.ts";
 import * as w from "../src/modules/training/workouts.ts";
 import { authed } from "./fixtures/auth.ts";
 import { authedBatch, testDb } from "./fixtures/db.ts";
+import { person } from "./fixtures/game.ts";
 import { seedHeavyUser } from "./fixtures/heavy-user.ts";
+import { api } from "./fixtures/http.ts";
 import { jobCtx } from "./jobs/helpers.ts";
 
 async function heavy() {
@@ -131,6 +134,28 @@ describe("workout writes", () => {
     const r = await w.putWorkout(racing, read, id, { ...body(now - 3_600_000, now), title: "Second" });
     expect(r.applied).toBe(true);
     expect(r.workout.title).toBe("Second");
+  });
+});
+
+describe("plans on the Free plan's statement budget", () => {
+  it("a shared plan that embeds a routine in every session imports in one request", async () => {
+    const me = await person();
+    const weeks = Array.from({ length: MAX_WEEKS }, (_, w) =>
+      Array.from({ length: MAX_PER_WEEK }, (_, k) => ({
+        day: k % 7,
+        discipline: "strength",
+        title: `Session ${w}-${k}`,
+        routine: { name: `Routine ${w}-${k}`, items: [{ exercise_id: "back-squat", sets: 3, reps: 5 }] },
+      })),
+    );
+    // `api()` fails a request over the Free plan's 45 statements: the 364 new routines are one insert.
+    const res = await api("/v1/plans/import", {
+      token: me.token,
+      json: { format: "pacestreak-plan", version: 1, name: "Everything", weeks },
+    });
+    expect(res.status, await res.clone().text()).toBeLessThan(300);
+    const routines = await api("/v1/routines", { token: me.token });
+    expect(((await routines.json()) as unknown[]).length).toBe(MAX_WEEKS * MAX_PER_WEEK);
   });
 });
 

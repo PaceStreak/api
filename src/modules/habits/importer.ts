@@ -158,9 +158,16 @@ function findColumn(header: readonly string[], options: readonly string[]): numb
 
 function long(rows: readonly string[][], dCol: number, nCol: number, vCol: number | null): ImportedHabit[] {
   const habits = new Map<string, ImportedHabit>();
+  // One row per habit per day repeats each date once per habit: parse each distinct text once.
+  const dates = new Map<string, string | null>();
   for (const row of rows) {
     if (Math.max(dCol, nCol) >= row.length) continue;
-    const day = parseDate(row[dCol] as string);
+    const text = row[dCol] as string;
+    let day = dates.get(text);
+    if (day === undefined) {
+      day = parseDate(text);
+      dates.set(text, day);
+    }
     const name = cpSlice((row[nCol] as string).trim(), 60);
     if (day === null || !name) continue;
     let amount = 1;
@@ -185,15 +192,17 @@ const LOOP_VALUES = new Set([-1, 0, 1, 2, 3]);
 
 function wide(rows: readonly string[][], header: readonly string[], dCol: number): ImportedHabit[] {
   const out: ImportedHabit[] = [];
+  // Each row's date once, not once per habit column: with 30 columns that was most of the import's CPU.
+  const days = rows.map((row) => parseDate(row[dCol] ?? ""));
   header.forEach((name, col) => {
     if (col === dCol || !name.trim()) return;
     const values: [string, number][] = [];
-    for (const row of rows) {
-      if (col >= row.length) continue;
-      const day = parseDate(row[dCol] ?? "");
+    rows.forEach((row, r) => {
+      if (col >= row.length) return;
+      const day = days[r] ?? null;
       const value = parseNumber(row[col] as string);
       if (day !== null && value !== null) values.push([day, value]);
-    }
+    });
     const seen = new Set(values.map(([, v]) => v));
     const loopStyle = seen.has(2) && [...seen].every((v) => LOOP_VALUES.has(v));
     const habit: ImportedHabit = { name: cpSlice(name.trim(), 60), days: new Map(), binary: true };

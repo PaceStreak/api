@@ -1,10 +1,10 @@
-// PaceStreak API on Cloudflare Workers. DESIGN.md §2, adapted by OWNER-DECISIONS.md
-// (Workers Paid plan, Cloudflare Email Service, D1 in apac).
+// PaceStreak API on Cloudflare Workers, live at api.pacestreak.com since 2026-10-19. DESIGN.md §2, adapted by
+// OWNER-DECISIONS.md: the Workers Free plan (PLAN below), mail through Brevo's SMTP relay (MAILER=smtp), D1 in apac.
 //
-// Resource ids below are placeholders until the cutover unit creates the resources:
-//   wrangler d1 create pacestreak --location apac
-//   wrangler d1 create pacestreak-staging --location apac
-// D1 has no location field in this file: the hint is given once, at creation.
+// Every id below is a real resource (production first, staging under env.staging). D1 has no location field in
+// this file: the apac hint was given once, at creation. Free plan limits that shape this file: 50 D1 statements
+// per invocation (hence max_batch_size 1), no `limits.cpu_ms`, and 5 cron triggers per account, of which
+// production uses all 3 below and staging none.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "pacestreak-api",

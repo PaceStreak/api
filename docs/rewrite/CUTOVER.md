@@ -591,18 +591,22 @@ nothing; fix the query.
 
 ## Requests fail with "exceeded CPU" (1102)
 
-Workers Logs `exceededCpu`. The limit is `limits.cpu_ms` (30 s) in
-`wrangler.jsonc`; normal requests use milliseconds, PBKDF2 sign-in about
-25 ms. An import or export that hits it is a bug in the resumable slice code
-(`src/heavy`), not a reason to raise the limit.
+Workers Logs `exceededCpu`. On the Workers Free plan the limit is 10 ms of CPU
+per invocation and cannot be raised (`limits.cpu_ms` is refused); on Paid it
+would be `limits.cpu_ms` in `wrangler.jsonc`. Normal requests use a few
+milliseconds; sign-in's PBKDF2 (100,000 iterations, never lowered) is the
+heaviest. An import or export that hits it is a bug in the resumable slice
+code (`src/heavy`): make the slice smaller.
 
 ## Restoring the database
 
-D1 Time Travel keeps 30 days on Workers Paid:
+D1 Time Travel keeps 7 days on Workers Free (30 on Paid):
 `pnpm wrangler d1 time-travel info pacestreak` then
 `pnpm wrangler d1 time-travel restore pacestreak --timestamp=<unix>`.
-A restore rewinds the whole database, every user included. There is no other
-backup (owner's decision).
+A restore rewinds the whole database, every user included. Older than that,
+or with D1 itself unavailable, the nightly copy in Neon Postgres (schema
+`d1_backup`, `.github/workflows/backup.yml`) is the off-host fallback;
+`GET /health/backup` says whether it is fresh.
 ```
 
 In `## Email stopped working after a DNS change`, replace the Brevo detail

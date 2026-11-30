@@ -1,13 +1,13 @@
 # PaceStreak API
 
 Backend for [PaceStreak](https://www.pacestreak.com), a habit and streak
-tracker: about 265 routes under `/v1`, a scheduler and a job queue, in one
+tracker: 273 operations (`openapi.json`), a scheduler and a job queue, in one
 Cloudflare Worker. TypeScript, [Hono](https://hono.dev), D1 through
 [Drizzle](https://orm.drizzle.team), [Zod](https://zod.dev).
 
 > **`main` is this service, live at `api.pacestreak.com` since 2026-10-19.**
 > The earlier Python (FastAPI) service is kept on branch `old`; read it with
-> `git show old:app/<path>`. How the move was done:
+> `git show origin/old:app/<path>`. How the move was done:
 > [`docs/rewrite/CUTOVER.md`](./docs/rewrite/CUTOVER.md).
 
 Copyright (c) 2026 PaceStreak. Licensed under [AGPL-3.0](./LICENSE): anyone
@@ -21,10 +21,10 @@ running a modified version over a network must offer its source to its users.
 | Storage | D1 `pacestreak` (location `apac`), R2 `pacestreak-photos` and `pacestreak-staging` |
 | Background work | Three cron triggers and the `pacestreak-jobs` queue (one message per invocation, DLQ `pacestreak-jobs-dlq`) |
 | Mail | Brevo SMTP relay (`MAILER=smtp`, see Email switch); Brevo HTTP API or Cloudflare Email Service by config; a `console` transport in dev and tests |
-| Hostname | `api.pacestreak.com`, a Workers custom domain (after cutover) |
+| Hostname | `api.pacestreak.com`, a Workers custom domain |
 | Consumer | [`PaceStreak/app`](https://github.com/PaceStreak/app) at `app.pacestreak.com` |
 | Deploys | Workers Builds: a push to `main` applies D1 migrations, then deploys; staging by hand with `--env staging` |
-| Monitoring | `/health`, `/health/ready`, `/health/worker` on [`status.pacestreak.com`](https://status.pacestreak.com) |
+| Monitoring | `/health`, `/health/ready`, `/health/worker` (each cron trigger), `/health/backup` (the nightly Neon copy) on [`status.pacestreak.com`](https://status.pacestreak.com); the hourly `error_alerts` email for app crashes, server 500s, failed jobs and dead letters |
 
 Everything deployable is declared in [`wrangler.jsonc`](./wrangler.jsonc).
 
@@ -70,6 +70,19 @@ Staging keeps `EMAIL_ENABLED=0` so it never mails real people.
 The config gate refuses to serve when email is on and the chosen transport's secrets (or, for `cloudflare`, the
 binding) are missing. To switch: change `MAILER` in `wrangler.jsonc`, `wrangler secret put` its secrets, deploy.
 Port 25 is blocked on Workers; use 587.
+
+### Daily budget and code caps
+
+Brevo's free plan sends 300 messages a day for everything. Every send claims a slot on one D1 counter for the UTC
+day (`src/lib/mailer/budget.ts`), atomically, before it reaches the transport. Codes (sign-in, verification,
+reset, email change) and security notices may use the whole `MAIL_DAILY_LIMIT` (default 300); reminders, digests,
+backup notes and error alerts stop `MAIL_DAILY_RESERVE` (default 60) short, so they can never leave someone without
+a code. A refused slot is a failed send, logged without the address. Both are `vars` in `wrangler.jsonc`.
+
+`resend-verification`, `forgot-password` and `change-email` also cap mailed codes beyond the per-IP minute limit:
+five an hour per recipient address (counted by its HMAC, whether or not it has an account) and ten a day per
+account, shared by the three routes. Over a cap nothing is issued or sent and the answer is the usual one, so it
+never says whether an account exists.
 
 With `EMAIL_ENABLED=0`:
 
@@ -153,8 +166,8 @@ With `pnpm dev:email`, the log shows `send_email binding called with the followi
 | `pnpm lint` / `pnpm format` | `biome ci .` / fix formatting and safe lints |
 | `pnpm test` | Vitest inside `workerd` (`@cloudflare/vitest-plugin`) |
 | `pnpm check:deps` | Module boundaries (`docs/rewrite/DESIGN.md` §2) |
-| `pnpm check:parity` | Every pytest from the Python service is ported or explicitly dropped |
-| `pnpm check:app` | The routes the app calls exist here |
+| `pnpm check:parity` | The permanent record of the port: every pytest from the Python service is ported or explicitly dropped |
+| `pnpm check:app` | Regenerates the app contract (`test/contract/app-routes.json`) from an app checkout (`--app DIR` or `APP_DIR`, default `../app`); `--check` only compares. Not in CI: it needs the app repository, and the app's moving `main` would fail API pull requests for changes made there. The routes test checks the committed snapshot on every run |
 | `pnpm build` | `wrangler deploy --dry-run` and the 400 KiB gzip bundle budget |
 | `pnpm db:generate` | New migration from `src/db/schema`; then `pnpm db:fk-users` |
 | `pnpm types` | Regenerate `worker-configuration.d.ts` after editing `wrangler.jsonc` |
@@ -185,7 +198,8 @@ docs/rewrite/       Owner decisions, design, conventions, workplan, progress, cu
 
 `pnpm test` runs every suite inside `workerd`, the real Workers runtime, with
 local D1, R2 and Queues provided by Miniflare. Nothing is mocked except
-outbound `fetch`, which is blocked unless a test stubs it.
+outbound `fetch`, which is blocked unless a test stubs it. The suite has 1,456
+tests in 87 files (2026-11-30).
 
 **There is no "tests truncate your database" hazard any more.** The Python
 suite ran against whichever Postgres it was pointed at and truncated every
@@ -194,7 +208,9 @@ file gets its own fresh, isolated D1 with the migrations applied
 (`test/setup.ts`), held in memory by the test runner. Tests read their
 bindings only from `vitest.config.ts` (fixed, obviously fake secrets) and
 never from `.dev.vars`, `.env` or a remote database, so they cannot reach
-local `wrangler dev` state or production.
+local `wrangler dev` state or production. Wrangler reads `.dev.vars` from beside
+whatever config it is given, so the pool gets a copy of `wrangler.jsonc` written
+under `node_modules/.cache/vitest-wrangler/`, where none exists.
 
 Each route has a D1 round-trip budget, asserted with `expectRoundTrips`.
 `CHANGES-FROM-PYTHON.md` lists every intentional behaviour change with the
@@ -240,8 +256,10 @@ and `--env staging`, at `pacestreak-api-staging.alzywelzy.workers.dev`.
   shows a habit's name, amounts or slips.
 - **A material change to `/privacy` or `/terms` bumps `SETTINGS.termsVersion`**
   in `src/env.ts`, which makes every account accept again.
-- **Do not raise the queue's `max_batch_size`**: D1 allows 1,000 statements per
-  invocation, so a consumer takes one message at a time.
+- **Do not raise the queue's `max_batch_size`**: on the Workers Free plan D1
+  allows 50 statements per invocation (1,000 on Paid), every statement of a
+  batch counted, so a consumer takes one message at a time and each message is
+  sized to fit.
 
 ## More
 

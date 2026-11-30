@@ -21,12 +21,14 @@ reasons that hold specifically for this API, not versioning in the abstract:
 - **It works with the infrastructure for free.** Load balancers, CDNs, and
   Cloudflare's edge all route on URL path natively. A header-based scheme
   needs `Vary` handled correctly everywhere or caching silently breaks.
-- **It's testable in a browser and in `/docs`** without custom headers, which
+- **It's testable in a browser and with curl** without custom headers, which
   matters more than usual here because this is a small team, not a platform
   team with dedicated API tooling.
-- **The version boundary is visible in the code.** `app/versioning.py`
-  defines `API_V1_PREFIX` once; `app/v1/router.py` is the only place that
-  mounts anything under it. Nothing else in the codebase hardcodes `/v1`.
+- **The version boundary is visible in the code.** `src/routes.ts`
+  (`mountRoutes`) is the one place that mounts anything under `/v1`; each
+  module's `routes.ts` exports a Hono sub-app with paths relative to its
+  mount. Every `/v1` response carries `PaceStreak-Version` (`API_VERSION` in
+  `src/lib/http.ts`); `/health` sits outside the versioned tree.
 
 The trade-off, accepted deliberately: an app-level version bump (see below)
 never requires a URL change, but a genuine breaking change to a resource's
@@ -39,11 +41,11 @@ It is easy to conflate these. They answer different questions:
 
 | | Lives where | Answers | Changes when |
 | --- | --- | --- | --- |
-| **URL version** (`/v1`) | `app/versioning.py` | "which contract am I calling?" | A breaking change ships |
-| **App version** (`app_version` in `Settings`, shown as `info.version` in `/docs`'s OpenAPI document) | `.env` / `app/config.py` | "which build am I running?" | Every release, per semver |
+| **URL version** (`/v1`, the `PaceStreak-Version` header) | `src/routes.ts`, `API_VERSION` in `src/lib/http.ts` | "which contract am I calling?" | A breaking change ships |
+| **Package version** (`version` in `package.json`, shown as `info.version` in `openapi.json`) | `package.json` | "which build am I running?" | A release, per semver |
 
 A patch release, a new optional field, a new endpoint, a bug fix - all of
-these bump the app version and ship inside the existing `/v1`. None of them
+these ship inside the existing `/v1`. None of them
 justify `/v2`.
 
 ## What is and isn't a breaking change
@@ -56,7 +58,7 @@ Requires a new URL version (`/v2`):
 - Changing authentication or authorization requirements on an existing route.
 - Changing error response shape in a way clients parse.
 
-Does **not** require one - ships inside `/v1`, bumps the app version instead:
+Does **not** require one - ships inside `/v1`:
 
 - Adding a new endpoint.
 - Adding a new optional request field with a sensible default.
@@ -68,17 +70,18 @@ Does **not** require one - ships inside `/v1`, bumps the app version instead:
 
 ## Adding /v2, when it's actually warranted
 
-1. Create `app/v2/` mirroring `app/v1/`'s shape (a `router.py` aggregator).
-2. Fork only the feature area that actually needs the breaking change - a
+1. Fork only the feature area that actually needs the breaking change - a
    `/v2/auth` does not require a `/v2/workouts` if workouts didn't change.
-   Unchanged feature areas can be included into `app/v2/router.py` from their
-   existing `app/<feature>/router.py`, same as `app/v1/router.py` does today.
-3. Mount both: `app.include_router(v1_router, prefix="/v1")` and
-   `app.include_router(v2_router, prefix="/v2")` stay side by side in
-   `app/main.py` for the entire deprecation window. `/v1` is never rewritten
-   in place - that would silently break every client still on it.
-4. Update `API_VERSION` only if something needs to know "the latest version"
-   programmatically; most call sites shouldn't need to.
+   The new sub-app lives beside the old one in that module's `routes.ts`, and
+   both call the same `service.ts` wherever behaviour is shared.
+2. Mount both in `src/routes.ts`: `app.route("/v1/auth", authRoutes)` and
+   `app.route("/v2/auth", authRoutesV2)` stay side by side for the entire
+   deprecation window, and unchanged areas are mounted under `/v2` from their
+   existing sub-apps. `/v1` is never rewritten in place - that would silently
+   break every client still on it.
+3. Teach `versionHeader()` (`src/lib/http.ts`) to answer `2` under `/v2`, and
+   regenerate `openapi.json` (`pnpm openapi`) and the app contract
+   (`pnpm check:app`).
 
 ## Deprecating a version
 
@@ -106,7 +109,8 @@ the moment anything else calls this API.
 
 ## What this is not
 
-Not database migration versioning (Alembic, see `README.md#migrations`) and
-not this package's semver (`pyproject.toml`'s `version`, bumped on release).
+Not database migration versioning (the numbered D1 migrations in
+`migrations/`, applied before every deploy) and not this package's semver
+(`package.json`'s `version`).
 Those are real, separate axes and conflating them with the URL version is how
 "just bump the version" stops meaning anything.

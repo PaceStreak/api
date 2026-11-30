@@ -2,7 +2,8 @@
 
 The PaceStreak API: Hono on Cloudflare Workers, D1 through Drizzle, Zod.
 **`main` is live at `api.pacestreak.com`** (since 2026-10-19). The old Python
-service is on branch `old`, kept for reference: `git show old:app/<path>`.
+service is on branch `old`, kept for reference: `git show origin/old:app/<path>`
+(there is no local `old` branch; `git fetch origin old` first in a shallow clone).
 Nothing Python applies to `main`: no `make`, Docker Compose, Postgres, Redis or
 Alembic. `next` was the rewrite branch; it is retired and no longer updated. Work on `main`.
 

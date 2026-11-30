@@ -15,6 +15,10 @@ travels with the code if this repository is forked or mirrored.
 This service holds user account data, credentials, and session cookies, which
 makes it the highest-value target in the organization.
 
+Hosts: `api.pacestreak.com`, and every other `pacestreak.com` host, because
+the session cookie is visible to all of them: `app`, `www`, `blog`, `status`
+and `docs.pacestreak.com` included.
+
 | In scope | Out of scope |
 | --- | --- |
 | Authentication and session handling, including 2FA/TOTP and recovery codes | Cloudflare and GitHub infrastructure |

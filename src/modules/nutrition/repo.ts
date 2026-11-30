@@ -33,7 +33,13 @@ export const timezoneOf = (db: Db, userId: string) =>
 
 // ---- entries --------------------------------------------------------------------------------------------------
 
-export const entriesOn = (db: Db, userId: string, day: string, meal: EntryRow["meal"] | null = null) =>
+export const entriesOn = (
+  db: Db,
+  userId: string,
+  day: string,
+  meal: EntryRow["meal"] | null = null,
+  limit = -1,
+) =>
   db
     .select()
     .from(mealEntries)
@@ -44,7 +50,8 @@ export const entriesOn = (db: Db, userId: string, day: string, meal: EntryRow["m
         meal === null ? undefined : eq(mealEntries.meal, meal),
       ),
     )
-    .orderBy(asc(mealEntries.createdAt), asc(mealEntries.id));
+    .orderBy(asc(mealEntries.createdAt), asc(mealEntries.id))
+    .limit(limit);
 
 export const entriesBetween = (db: Db, userId: string, lo: string, hi: string) =>
   db
@@ -114,8 +121,32 @@ export const upsertEntry = (db: Db, v: typeof mealEntries.$inferInsert, now: num
     })
     .returning();
 
-export const insertEntries = (db: Db, rows: (typeof mealEntries.$inferInsert)[]) =>
-  db.insert(mealEntries).values(rows).returning();
+/**
+ * Copies of the caller's own entries onto `day` in ONE statement, however many: each `{ id, at, src }` of `copies`
+ * inserts a new entry `id` (created at `at`) from the current row `src`, which must belong to `userId`. A source
+ * deleted since it was read is skipped. Returns the ids inserted.
+ */
+const copyEntriesSql = (
+  userId: string,
+  day: string,
+  copies: readonly { id: string; at: number; src: string }[],
+  now: number,
+) =>
+  sql`INSERT INTO meal_entries (id, created_at, updated_at, user_id, day, meal, name, food_id,
+      servings, kcal, protein_g, carbs_g, fat_g)
+    SELECT j.value ->> 'id', j.value ->> 'at', ${now}, e.user_id, ${day}, e.meal, e.name, e.food_id,
+      e.servings, e.kcal, e.protein_g, e.carbs_g, e.fat_g
+    FROM json_each(${JSON.stringify(copies)}) AS j CROSS JOIN meal_entries AS e
+      ON e.id = j.value ->> 'src' AND e.user_id = ${userId}
+    RETURNING id`;
+
+export const copyEntries = (
+  db: Db,
+  userId: string,
+  day: string,
+  copies: readonly { id: string; at: number; src: string }[],
+  now: number,
+) => db.all<{ id: string }>(copyEntriesSql(userId, day, copies, now));
 
 export const deleteEntry = (db: Db, userId: string, id: string) =>
   db.delete(mealEntries).where(and(eq(mealEntries.id, id), eq(mealEntries.userId, userId)));
@@ -310,6 +341,11 @@ export const explain: ExplainCase[] = [
   { name: "nutrition.timezoneOf", build: (db) => timezoneOf(db, U) },
   { name: "nutrition.entriesOn", build: (db) => entriesOn(db, U, D) },
   { name: "nutrition.entriesOnMeal", build: (db) => entriesOn(db, U, D, "lunch") },
+  {
+    name: "nutrition.copyEntries",
+    build: () => copyEntriesSql(U, D, [{ id: "n", at: 0, src: "e" }], 0),
+    scanOk: "json_each over the request's own copies; each probes meal_entries' primary key",
+  },
   { name: "nutrition.entriesBetween", build: (db) => entriesBetween(db, U, D, D) },
   { name: "nutrition.entriesSinceNewest", build: (db) => entriesSinceNewest(db, U, D) },
   { name: "nutrition.dailyTotalsSince", build: (db) => dailyTotalsSince(db, U, D) },

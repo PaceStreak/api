@@ -216,39 +216,41 @@ export async function deleteEntry(ctx: Ctx, authed: AuthedBatch, id: string) {
   return { trash_id: t.trashId };
 }
 
-/** Rows per multi-row insert: D1 binds at most 100 parameters, and a meal entry has 13 columns. */
-const ENTRY_ROWS_PER_INSERT = Math.floor(100 / 13);
+/**
+ * Most entries one copy takes: a day's log, generously (a real day is a dozen or two). The copy is a single
+ * statement whatever the count; the cap keeps its read, its one JSON parameter and the response bounded.
+ */
+export const MAX_COPY_ENTRIES = 100;
 
-/** "Same breakfast as yesterday" in one tap. Only the target day is range-checked. No dedupe, as in Python. */
+/**
+ * "Same breakfast as yesterday" in one tap. Only the target day is range-checked. Two round trips: the source
+ * entries (at most `MAX_COPY_ENTRIES`), then ONE `INSERT ... SELECT` of every copy from the rows as they are at
+ * write time (the Free plan counts every statement against 50 D1 queries per invocation).
+ *
+ * No dedupe, as in Python: copying is a deliberate "log it again". The same day may be its own source (the tests
+ * do), a second tap is visible at once in the day view and undone with the entries' delete, and the app tells the
+ * person "Copied N" from the length of this answer: an empty answer for a repeat would read "Nothing logged for it
+ * the day before", which would be wrong.
+ */
 export async function copy(ctx: Ctx, authed: AuthedBatch, body: CopyInput) {
   const [, tz, source] = await authed.read(
     repo.timezoneOf(ctx.db, authed.userId),
-    repo.entriesOn(ctx.db, authed.userId, body.from_date, body.meal),
+    repo.entriesOn(ctx.db, authed.userId, body.from_date, body.meal, MAX_COPY_ENTRIES + 1),
   );
   checkDay(body.to_date, localToday(ctx, tz));
   if (source.length === 0) return [];
+  if (source.length > MAX_COPY_ENTRIES)
+    throw new HttpError(422, `That's more than ${MAX_COPY_ENTRIES} entries. Copy one meal at a time.`);
   const now = ctx.clock.now();
   // created_at steps by 1 ms so the copies keep the source order on the day view.
-  const rows = source.map((e, i) => ({
-    id: uuid7(now + i),
-    userId: authed.userId,
-    day: body.to_date,
-    meal: e.meal,
-    name: e.name,
-    foodId: e.foodId,
-    servings: e.servings,
-    kcal: e.kcal,
-    proteinG: e.proteinG,
-    carbsG: e.carbsG,
-    fatG: e.fatG,
-    createdAt: now + i,
-    updatedAt: now,
-  }));
-  const stmts: Stmt[] = [];
-  for (let i = 0; i < rows.length; i += ENTRY_ROWS_PER_INSERT)
-    stmts.push(repo.insertEntries(ctx.db, rows.slice(i, i + ENTRY_ROWS_PER_INSERT)));
-  const results = (await authed.write(...(stmts as [Stmt, ...Stmt[]]))) as unknown as repo.EntryRow[][];
-  return results.flat().map(entryOut);
+  const copies = source.map((e, i) => ({ id: uuid7(now + i), at: now + i, src: e.id }));
+  const [inserted] = await authed.write(repo.copyEntries(ctx.db, authed.userId, body.to_date, copies, now));
+  const made = new Set(inserted.map((r) => r.id));
+  return source.flatMap((e, i) => {
+    const c = copies[i];
+    if (c === undefined || !made.has(c.id)) return [];
+    return [entryOut({ ...e, id: c.id, day: body.to_date, createdAt: c.at, updatedAt: now })];
+  });
 }
 
 // ---- foods ----------------------------------------------------------------------------------------------------

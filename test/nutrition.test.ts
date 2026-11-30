@@ -1,6 +1,6 @@
 /**
  * Nutrition and the coach beyond the ported pytest cases: D1 round-trip budgets for every route, limits, the
- * barcode cache, recent ranking, copy chunking, the coach's rules and that it never names a habit.
+ * barcode cache, recent ranking, copy as one statement, the coach's rules and that it never names a habit.
  */
 import { and, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
@@ -11,7 +11,7 @@ import { uuid7 } from "../src/lib/uuid7.ts";
 import type { ChainResult } from "../src/modules/game/service.ts";
 import { foodNotes, habitNotes, readinessNotes, streakNotes } from "../src/modules/nutrition/coach.ts";
 import { parseProduct } from "../src/modules/nutrition/lookup.ts";
-import { MAX_FOODS, MAX_RECIPES } from "../src/modules/nutrition/service.ts";
+import { MAX_COPY_ENTRIES, MAX_FOODS, MAX_RECIPES } from "../src/modules/nutrition/service.ts";
 import { testDb } from "./fixtures/db.ts";
 import { mockFetch } from "./fixtures/fetch.ts";
 import { person } from "./fixtures/game.ts";
@@ -215,7 +215,7 @@ describe("nutrition behaviour", () => {
     ]);
   });
 
-  it("copy keeps order across insert chunks and the target day is range-checked", async () => {
+  it("copy keeps the source order and the target day is range-checked", async () => {
     const me = await person();
     const day = TODAY();
     const from = addDays(day, -1);
@@ -239,6 +239,63 @@ describe("nutrition behaviour", () => {
     expect(await old.json()).toEqual({ detail: "Meals can be backdated up to 60 days" });
     const rows = await testDb().db.select().from(mealEntries).where(eq(mealEntries.userId, me.userId));
     expect(rows).toHaveLength(20);
+  });
+
+  it("copy is one insert statement however many entries, and refuses more than MAX_COPY_ENTRIES", async () => {
+    const me = await person();
+    const day = TODAY();
+    const from = addDays(day, -1);
+    const { db } = testDb();
+    const now = Date.now();
+    const entry = (meal: "breakfast" | "snack", i: number) =>
+      db.insert(mealEntries).values({
+        id: uuid7(now + i),
+        createdAt: now + i,
+        updatedAt: now,
+        userId: me.userId,
+        day: from,
+        meal,
+        name: `${meal} ${i}`,
+        kcal: i,
+      });
+    const seed = async (stmts: Stmt[]) => {
+      for (let i = 0; i < stmts.length; i += 50) await runBatch(db, stmts.slice(i, i + 50));
+    };
+    await seed([
+      entry("breakfast", 0),
+      ...Array.from({ length: MAX_COPY_ENTRIES }, (_, i) => entry("snack", i + 1)),
+    ]);
+    const statements = (res: Response) => Number(res.headers.get("X-D1-Statements"));
+    const one = await api("/v1/nutrition/copy", {
+      token: me.token,
+      json: { from_date: from, to_date: day, meal: "breakfast" },
+    });
+    expect(one.status).toBe(201);
+    expect(await jsonOf<Json[]>(one.clone())).toHaveLength(1);
+    const many = await api("/v1/nutrition/copy", {
+      token: me.token,
+      json: { from_date: from, to_date: day, meal: "snack" },
+    });
+    expect(many.status).toBe(201);
+    expect((await jsonOf<Json[]>(many.clone())).map((e) => e.name)).toEqual(
+      Array.from({ length: MAX_COPY_ENTRIES }, (_, i) => `snack ${i + 1}`),
+    );
+    expect(statements(many)).toBe(statements(one));
+    expectRoundTrips(many, 2);
+    // The whole day is now one over the cap: refused before anything is written.
+    const whole = await api("/v1/nutrition/copy", {
+      token: me.token,
+      json: { from_date: from, to_date: day },
+    });
+    expect(whole.status).toBe(422);
+    expect(await whole.json()).toEqual({
+      detail: `That's more than ${MAX_COPY_ENTRIES} entries. Copy one meal at a time.`,
+    });
+    const copied = await db
+      .select({ id: mealEntries.id })
+      .from(mealEntries)
+      .where(and(eq(mealEntries.userId, me.userId), eq(mealEntries.day, day)));
+    expect(copied).toHaveLength(MAX_COPY_ENTRIES + 1);
   });
 
   it("barcode answers are cached: the second lookup does not leave the server", async () => {

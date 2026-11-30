@@ -59,7 +59,7 @@ const inJson = (col: SQLWrapper, values: readonly unknown[]) =>
  * keeps it within the Free plan's 50 D1 queries per request.
  */
 const CHUNK_BYTES = 1_500_000;
-const NON_ASCII = /[^\x00-\x7f]/;
+const NON_ASCII = /[\u0080-\uffff]/;
 const utf8Length = (s: string) => (NON_ASCII.test(s) ? new TextEncoder().encode(s).length : s.length);
 
 /**

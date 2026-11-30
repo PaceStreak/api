@@ -127,6 +127,32 @@ export function emitStatement(
   return repo.emitEvent(ctx.db, { id: uuid7(now), userId: p.userId, ...e }, now);
 }
 
+/**
+ * `emitStatement` for many profiles as ONE statement (`repo.emitEvents`), or null when none of them may be seen.
+ * Each event's profile is checked exactly as `emitStatement` checks it.
+ */
+export function emitManyStatement(
+  ctx: Ctx,
+  events: readonly {
+    profile: ProfileRow;
+    event: { kind: string; refKey: string; day: string; data: Record<string, unknown> };
+  }[],
+): Stmt | null {
+  const year = utcYear(ctx);
+  const now = ctx.clock.now();
+  const rows = events
+    .filter(({ profile: p }) => p.visibility !== "private" && !p.sharingPaused && socialAllowed(p, year))
+    .map(({ profile, event }) => ({
+      id: uuid7(now),
+      userId: profile.userId,
+      kind: event.kind,
+      refKey: event.refKey,
+      day: event.day,
+      data: JSON.stringify(event.data),
+    }));
+  return rows.length === 0 ? null : repo.emitEvents(ctx.db, rows, now);
+}
+
 interface Relation {
   following: string | null;
   follows_you: string | null;

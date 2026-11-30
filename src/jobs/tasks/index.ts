@@ -11,7 +11,7 @@ import { buddyNudges } from "./buddies.ts";
 import type { SlicedJob } from "./common.ts";
 import { monthlyBackup, weeklyDigest } from "./digest.ts";
 import { habitReminders, habitSnoozes, habitSummary } from "./habits.ts";
-import { duePurgeIds, errorAlerts, housekeeping, purgeAccounts, resolveChallenges } from "./maintenance.ts";
+import { challenges, duePurgeIds, errorAlerts, housekeeping, purgeAccounts } from "./maintenance.ts";
 import { nudges } from "./nudges.ts";
 import { stats } from "./stats.ts";
 
@@ -23,6 +23,7 @@ export const SLICED: Partial<Record<JobName, SlicedJob>> = {
   habit_snoozes: habitSnoozes,
   habit_summary: habitSummary,
   digest: weeklyDigest,
+  challenges,
   backup: monthlyBackup,
   buddies: buddyNudges,
 };
@@ -36,7 +37,6 @@ export function registerJobs(registry: JobRegistry): void {
       return ids.length;
     });
   }
-  registry.register("challenges", (ctx) => resolveChallenges(ctx));
   registry.register("purge", async (ctx, tick) => {
     const ids = await duePurgeIds(ctx, tick.now);
     await dispatchPurge(tick.queue, ids);

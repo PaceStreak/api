@@ -17,18 +17,29 @@ export const IDS_PER_MESSAGE = 50;
 /**
  * Most statements one id adds to a `job-slice` for jobs whose cost grows per id: a recompute (`stats`: the read with
  * the profile/chain creates, then the projection write) and a snapshot (`nudges`, `digest`: one fused read plus the
- * habit logs, three statements). The other jobs read and write their whole pack with a constant number of set-based
- * statements. test/jobs/d1-limits.test.ts measures these costs on a real account and holds every pack to the budget.
+ * habit logs, three statements) and a challenge resolution (`challenges`: groups `RESOLVE_STATEMENTS`). The other
+ * jobs read and write their whole pack with a constant number of set-based statements. test/jobs/d1-limits.test.ts measures these costs on a real account and holds every pack to the budget.
  */
-export const SLICE_COSTS: Partial<Record<JobName, number>> = { stats: 14, nudges: 4, digest: 4 };
+export const SLICE_COSTS: Partial<Record<JobName, number>> = {
+  stats: 14,
+  nudges: 4,
+  digest: 4,
+  challenges: 11,
+};
+/**
+ * Hard caps on ids per `job-slice` where CPU, not D1, is the limit (10 ms per invocation on Free). A challenge's
+ * leaderboard (up to 200 participants with 92 days of sessions each) is scored in one go, so each goes alone.
+ */
+export const SLICE_MAX_IDS: Partial<Record<JobName, number>> = { challenges: 1 };
 /** Statements a slice spends whatever its size: the pack's own reads, the notes insert, a lost race's re-read. */
 export const SLICE_OVERHEAD = 8;
 
 /** Ids per `job-slice` for `job` on a plan with `budget` statements per invocation: at least 1, at most 50. */
 export function idsPerSlice(job: JobName, budget: number): number {
   const cost = SLICE_COSTS[job];
-  if (cost === undefined) return IDS_PER_MESSAGE;
-  return Math.max(1, Math.min(IDS_PER_MESSAGE, Math.floor((budget - SLICE_OVERHEAD) / cost)));
+  const cap = Math.min(IDS_PER_MESSAGE, SLICE_MAX_IDS[job] ?? IDS_PER_MESSAGE);
+  if (cost === undefined) return cap;
+  return Math.max(1, Math.min(cap, Math.floor((budget - SLICE_OVERHEAD) / cost)));
 }
 
 /**

@@ -364,6 +364,22 @@ export const emitEvent = (
       set: { data: e.data, updatedAt: now },
     });
 
+/**
+ * Many `emitEvent`s as ONE statement (`json_each` of rows whose `data` is already JSON text), with the same upsert on
+ * `uq_activity_ref`: the Free plan counts every statement of a batch against 50 D1 queries per invocation.
+ */
+export const emitEvents = (
+  db: Db,
+  rows: readonly { id: string; userId: string; kind: string; refKey: string; day: string; data: string }[],
+  now: number,
+) =>
+  db.run(sql`INSERT INTO activity_events (id, user_id, kind, ref_key, data, occurred_on, created_at, updated_at)
+    SELECT j.value ->> 'id', j.value ->> 'userId', j.value ->> 'kind', j.value ->> 'refKey', j.value ->> 'data',
+      j.value ->> 'day', ${now}, ${now}
+    FROM json_each(${JSON.stringify(rows.map((r) => ({ ...r, refKey: r.refKey.slice(0, 120) })))}) AS j
+    WHERE true
+    ON CONFLICT (user_id, kind, ref_key) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`);
+
 // ---- comments -------------------------------------------------------------------------------------------------
 
 /** Live comments by social, unblocked authors, oldest first, at most 200. */
@@ -592,6 +608,16 @@ const cases: Case[] = [
     name: "social.emitEvent",
     build: (db) =>
       emitEvent(db, { id: U, userId: U, kind: "challenge", refKey: "r", day: "2026-01-01", data: {} }, 0),
+  },
+  {
+    name: "social.emitEvents",
+    build: (db) =>
+      emitEvents(
+        db,
+        [{ id: U, userId: U, kind: "challenge", refKey: "r", day: "2026-01-01", data: "{}" }],
+        0,
+      ),
+    scanOk: "json_each over the bound rows; the upsert probes uq_activity_ref",
   },
   { name: "social.listComments", build: (db) => listComments(db, U, V, Y) },
   { name: "social.deleteComment", build: (db) => deleteComment(db, U, V) },

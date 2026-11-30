@@ -8,20 +8,27 @@
  * Cost: reads are one round trip (a challenge board reads every participant's rows in one statement per table);
  * writes are a read and a write. Coach views add one batched snapshot round trip per `SNAPSHOT_CHUNK` members.
  */
+import { sql } from "drizzle-orm";
 import { PLAN_TEMPLATE_BY_ID } from "../../catalog/plan-templates.ts";
 import type { Ctx } from "../../ctx.ts";
-import { type AuthedBatch, runBatch, type Stmt } from "../../db/batch.ts";
+import { type AuthedBatch, abortUnless, isCondAbort, runBatch, type Stmt } from "../../db/batch.ts";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors.ts";
 import { BUCKETS } from "../../lib/ratelimit.ts";
 import { addDays, daysBetween, localDate, toWire, weekStart, zone } from "../../lib/time.ts";
 import { uuid7 } from "../../lib/uuid7.ts";
 import { jointStreak, type MainChain, mainChainsFor } from "../game/service.ts";
-import { dispatchNotified, type NotifyResult, notify, notifyMany } from "../notifications/service.ts";
+import {
+  dispatchNotified,
+  type NotifyResult,
+  notifiedIds,
+  notify,
+  notifyMany,
+} from "../notifications/service.ts";
 import {
   cleanText,
   codePoints,
   displayName,
-  emitStatement,
+  emitManyStatement,
   type FeedCursor,
   feedPage,
   groupFeed as groupFeedSql,
@@ -905,63 +912,117 @@ const UNITS: Record<string, string> = {
   plan_sessions: "plan sessions done",
 };
 
+/** Due challenges one hourly tick hands to the queue; any more wait an hour. */
+export const DUE_CHALLENGES_PER_TICK = 500;
+
 /**
- * Freezes results for challenges that ended before yesterday (UTC), for the worker (JOBS-12). Per challenge: one
- * read (board and scores), one write (final scores, notices, feed events, resolved). Returns the notification ids
- * it queued for delivery. Idempotent: resolved challenges are skipped, and the notices are deduplicated.
+ * D1 statements resolving one challenge costs, whatever its size (up to MAX_MEMBERS participants): the read (the
+ * challenge, its four score reads, the profiles) and the write (guard, scores, notices, feed events, resolved).
+ */
+export const RESOLVE_STATEMENTS = 11;
+
+/** Ids of challenges that ended before yesterday (UTC) and are not resolved yet, for the hourly job (JOBS-12). */
+export async function dueChallenges(ctx: Ctx, todayUtc: string): Promise<string[]> {
+  const [rows] = await runBatch(ctx.db, [
+    repo.dueChallengeIds(ctx.db, addDays(todayUtc, -1), DUE_CHALLENGES_PER_TICK),
+  ] as const);
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Freezes one finished challenge, in its own queue invocation (a `job-slice` of the `challenges` job): one read
+ * (the challenge, its board and scores, the profiles) and one atomic write of set-based statements (final scores,
+ * notices, feed events, resolved), so a 200-participant challenge costs `RESOLVE_STATEMENTS` like a two-person one.
+ * Returns the notification ids it inserted; the caller delivers them.
+ *
+ * Idempotent and retry-safe: the write opens with a guard that aborts it unless the challenge is still unresolved
+ * (D1 runs a batch serially and atomically), so a redelivered message or two overlapping ticks resolve it once;
+ * the notices are deduplicated per user as well.
+ */
+export async function resolveChallenge(ctx: Ctx, challengeId: string, todayUtc: string): Promise<string[]> {
+  const [rows, board, active, copies, logged, profiles] = await runBatch(ctx.db, [
+    repo.challengeById(ctx.db, challengeId),
+    ...scoreReads(ctx, challengeId),
+    repo.participantProfiles(ctx.db, challengeId),
+  ] as const);
+  const c = rows[0];
+  if (c === undefined || c.resolvedAt !== null || c.endsOn >= addDays(todayUtc, -1)) return [];
+  const byUser = new Map(profiles.map((p) => [p.userId, p]));
+  const now = ctx.clock.now();
+  const ranked = scores(ctx, c, c.endsOn, { board, active, copies, logged }).map((row) => ({
+    ...row,
+    completed: c.target ? row.score >= c.target : row.score > 0,
+  }));
+  const notes = ranked.map((row) => ({
+    userId: row.id,
+    kind: "challenge_finished",
+    category: "groups" as const,
+    title: `${c.title} is over - you placed #${row.rank}`,
+    body: `${row.score} ${UNITS[c.kind] ?? ""}.`,
+    url: `/challenges/${c.id}`,
+    data: c.groupId === null ? null : { group_id: c.groupId },
+    dedupeKey: `challenge_done:${c.id}`,
+  }));
+  const events = emitManyStatement(
+    ctx,
+    ranked.flatMap((row) => {
+      const profile = byUser.get(row.id);
+      return row.completed && profile !== undefined
+        ? [
+            {
+              profile,
+              event: {
+                kind: "challenge",
+                refKey: `challenge:${c.id}`,
+                day: c.endsOn,
+                data: { title: c.title, rank: row.rank, score: row.score, kind: c.kind },
+              },
+            },
+          ]
+        : [];
+    }),
+  );
+  const stmts: Stmt[] = [
+    abortUnless(ctx.db, sql`(SELECT resolved_at FROM challenges WHERE id = ${c.id}) IS NULL`),
+  ];
+  if (ranked.length > 0) {
+    stmts.push(
+      repo.freezeParticipants(
+        ctx.db,
+        c.id,
+        ranked.map((r) => ({ u: r.id, s: r.score, r: r.rank, c: r.completed ? 1 : 0 })),
+        now,
+      ),
+    );
+  }
+  const noteAt = stmts.length;
+  if (notes.length > 0) stmts.push(notifyMany(ctx, notes));
+  if (events !== null) stmts.push(events);
+  stmts.push(repo.markResolved(ctx.db, c.id, now));
+  let res: unknown[];
+  try {
+    res = (await runBatch(ctx.db, stmts)) as unknown[];
+  } catch (err) {
+    // Resolved meanwhile by another invocation: nothing left to do.
+    if (isCondAbort(err)) return [];
+    throw err;
+  }
+  return notes.length > 0 ? notifiedIds(res[noteAt] as NotifyResult) : [];
+}
+
+/**
+ * Selects and resolves every due challenge in this invocation, delivering the notices: for tests and local runs.
+ * Production resolves each challenge in its own queue message (jobs/tasks `challenges`).
  */
 export async function resolveFinished(ctx: Ctx, todayUtc: string): Promise<string[]> {
-  const [due] = await runBatch(ctx.db, [repo.dueChallenges(ctx.db, addDays(todayUtc, -1))] as const);
   const ids: string[] = [];
-  for (const c of due) {
-    const [board, active, copies, logged, profiles] = await runBatch(ctx.db, [
-      ...scoreReads(ctx, c.id),
-      repo.participantProfiles(ctx.db, c.id),
-    ] as const);
-    const byUser = new Map(profiles.map((p) => [p.userId, p]));
-    const now = ctx.clock.now();
-    const stmts: Stmt[] = [];
-    const notes: number[] = [];
-    for (const row of scores(ctx, c, c.endsOn, { board, active, copies, logged })) {
-      const completed = c.target ? row.score >= c.target : row.score > 0;
-      stmts.push(
-        repo.freezeParticipant(
-          ctx.db,
-          c.id,
-          row.id,
-          { finalScore: row.score, finalRank: row.rank, completed },
-          now,
-        ),
-      );
-      notes.push(stmts.length);
-      stmts.push(
-        notify(ctx, {
-          userId: row.id,
-          kind: "challenge_finished",
-          category: "groups",
-          title: `${c.title} is over - you placed #${row.rank}`,
-          body: `${row.score} ${UNITS[c.kind] ?? ""}.`,
-          url: `/challenges/${c.id}`,
-          data: c.groupId === null ? null : { group_id: c.groupId },
-          dedupeKey: `challenge_done:${c.id}`,
-        }),
-      );
-      const p = byUser.get(row.id);
-      const event =
-        completed && p !== undefined
-          ? emitStatement(ctx, p, {
-              kind: "challenge",
-              refKey: `challenge:${c.id}`,
-              day: c.endsOn,
-              data: { title: c.title, rank: row.rank, score: row.score, kind: c.kind },
-            })
-          : null;
-      if (event !== null) stmts.push(event);
-    }
-    stmts.push(repo.markResolved(ctx.db, c.id, now));
-    const res = (await runBatch(ctx.db, stmts)) as unknown[];
-    ids.push(...dispatchNotified(ctx, ...notes.map((i) => (res[i] ?? []) as NotifyResult)));
-  }
+  for (const id of await dueChallenges(ctx, todayUtc))
+    ids.push(...(await resolveChallenge(ctx, id, todayUtc)));
+  if (ids.length > 0)
+    dispatchNotified(
+      ctx,
+      ids.map((id) => ({ id })),
+    );
   return ids;
 }
 

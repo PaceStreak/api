@@ -38,7 +38,17 @@ describe("registration", () => {
     expect(consumers.get("job-slice")).toBeDefined();
     expect(consumers.get("purge")).toBeDefined();
     expect(Object.keys(SLICED).sort()).toEqual(
-      ["backup", "buddies", "digest", "habit_snoozes", "habit_summary", "habits", "nudges", "stats"].sort(),
+      [
+        "backup",
+        "buddies",
+        "challenges",
+        "digest",
+        "habit_snoozes",
+        "habit_summary",
+        "habits",
+        "nudges",
+        "stats",
+      ].sort(),
     );
   });
 

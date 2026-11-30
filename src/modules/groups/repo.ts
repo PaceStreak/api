@@ -413,25 +413,33 @@ export const deleteChallenge = (db: Db, id: string, me: string) =>
     .where(and(eq(challenges.id, id), eq(challenges.creatorId, me)))
     .returning({ id: challenges.id });
 
-/** Challenges to freeze: unresolved and ended before `before` (hidden ones included, as in Python). */
-export const dueChallenges = (db: Db, before: string) =>
+/**
+ * Ids of challenges to freeze: unresolved and ended before `before` (hidden ones included, as in Python), oldest
+ * first, at most `limit` (the rest wait for the next hourly tick).
+ */
+export const dueChallengeIds = (db: Db, before: string, limit: number) =>
   db
-    .select()
+    .select({ id: challenges.id })
     .from(challenges)
     .where(and(sql`${challenges.resolvedAt} IS NULL`, sql`${challenges.endsOn} < ${before}`))
-    .orderBy(asc(challenges.endsOn), asc(challenges.id));
+    .orderBy(asc(challenges.endsOn), asc(challenges.id))
+    .limit(limit);
 
-export const freezeParticipant = (
+/**
+ * Every participant's final score, rank and completion in ONE statement (`json_each` of `{u, s, r, c}`), however
+ * many took part: the Free plan counts each statement of a batch against 50 D1 queries per invocation.
+ */
+export const freezeParticipants = (
   db: Db,
   challengeId: string,
-  userId: string,
-  v: { finalScore: number; finalRank: number; completed: boolean },
+  rows: readonly { u: string; s: number; r: number; c: 0 | 1 }[],
   now: number,
 ) =>
-  db
-    .update(challengeParticipants)
-    .set({ ...v, updatedAt: now })
-    .where(and(eq(challengeParticipants.challengeId, challengeId), eq(challengeParticipants.userId, userId)));
+  db.run(sql`UPDATE challenge_participants
+    SET final_score = j.value ->> 's', final_rank = j.value ->> 'r', completed = j.value ->> 'c', updated_at = ${now}
+    FROM json_each(${JSON.stringify(rows)}) AS j
+    WHERE challenge_participants.challenge_id = ${challengeId}
+      AND challenge_participants.user_id = j.value ->> 'u'`);
 
 export const markResolved = (db: Db, id: string, now: number) =>
   db.update(challenges).set({ resolvedAt: now, updatedAt: now }).where(eq(challenges.id, id));
@@ -530,10 +538,11 @@ const cases: Case[] = [
   { name: "groups.leave.0", build: (db) => leaveStatements(db, G, U, 0)[0] },
   { name: "groups.leave.1", build: (db) => leaveStatements(db, G, U, 0)[1] },
   { name: "groups.deleteChallenge", build: (db) => deleteChallenge(db, G, U) },
-  { name: "groups.dueChallenges", build: (db) => dueChallenges(db, D) },
+  { name: "groups.dueChallengeIds", build: (db) => dueChallengeIds(db, D, 500) },
   {
-    name: "groups.freezeParticipant",
-    build: (db) => freezeParticipant(db, G, U, { finalScore: 1, finalRank: 1, completed: true }, 0),
+    name: "groups.freezeParticipants",
+    build: (db) => freezeParticipants(db, G, [{ u: U, s: 1, r: 1, c: 1 }], 0),
+    scanOk: "json_each over the challenge's own participants; each probes uq_challenge_participant",
   },
   { name: "groups.markResolved", build: (db) => markResolved(db, G, 0) },
   { name: "groups.listAnnouncements", build: (db) => listAnnouncements(db, G) },

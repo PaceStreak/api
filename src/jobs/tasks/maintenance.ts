@@ -1,16 +1,17 @@
 /**
  * The daily and hourly maintenance jobs (spec/misc.md §4): 10 `purge_deleted_accounts`, 11 `housekeeping`,
- * 12 `error_alerts`, plus the hourly challenge resolution (7).
+ * 12 `error_alerts`, plus the hourly challenge resolution (7, a sliced job).
  */
 import type { Ctx } from "../../ctx.ts";
 import { runBatch, type Stmt } from "../../db/batch.ts";
 import { createMailer } from "../../lib/mailer/index.ts";
 import { deleteMany } from "../../lib/r2.ts";
 import { sweepExpiredChallenges } from "../../modules/auth/service.ts";
-import { resolveFinished } from "../../modules/groups/service.ts";
+import { dueChallenges, resolveChallenge } from "../../modules/groups/service.ts";
 import { sweepStmts } from "../../modules/ops/service.ts";
 import { purgeExpired } from "../../modules/trash/service.ts";
 import { chunk } from "../dispatch.ts";
+import type { SlicedJob } from "./common.ts";
 import {
   activeAdmins,
   deleteExportJobs,
@@ -35,11 +36,22 @@ import {
 
 // ---- 7. challenges ------------------------------------------------------------------------------------------
 
-/** Freezes finished challenges. `resolveFinished` defers delivery of its own notices, so this reports a count. */
-export async function resolveChallenges(ctx: Ctx): Promise<number> {
-  const today = new Date(ctx.clock.now()).toISOString().slice(0, 10);
-  return (await resolveFinished(ctx, today)).length;
-}
+const utcDate = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/**
+ * Freezes finished challenges: the hourly tick selects the due ids (one statement) and fans them out as
+ * `job-slice` messages of one challenge each (`SLICE_MAX_IDS`), so neither the tick nor any message grows with the
+ * number of challenges or participants. `resolveChallenge` re-checks that the challenge is still due and unresolved.
+ */
+export const challenges: SlicedJob = {
+  select: (ctx, tick) => dueChallenges(ctx, utcDate(tick.now)),
+  async slice(ctx, ids) {
+    const today = utcDate(ctx.clock.now());
+    const out: string[] = [];
+    for (const id of ids) out.push(...(await resolveChallenge(ctx, id, today)));
+    return out;
+  },
+};
 
 // ---- 10. purge ----------------------------------------------------------------------------------------------
 

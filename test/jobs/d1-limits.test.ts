@@ -15,16 +15,21 @@ import {
   auditLog,
   challengeParticipants,
   challenges,
+  clientErrors,
+  exportJobs,
   groupMembers,
+  habits,
+  importJobs,
   notifications,
   profiles,
   users,
   workouts,
 } from "../../src/db/schema/index.ts";
 import { loadConfig } from "../../src/env.ts";
+import { createConsumerRegistry } from "../../src/jobs/consumer.ts";
 import { chunk, DELIVER_IDS, idsPerSlice, SLICE_COSTS, SLICE_OVERHEAD } from "../../src/jobs/dispatch.ts";
 import { createJobRegistry, runTick } from "../../src/jobs/scheduled.ts";
-import { registerJobs } from "../../src/jobs/tasks/index.ts";
+import { registerConsumers as registerJobConsumers, registerJobs } from "../../src/jobs/tasks/index.ts";
 import { d1Budget } from "../../src/lib/plan.ts";
 import { uuid7 } from "../../src/lib/uuid7.ts";
 import "../../src/modules/account/service.ts";
@@ -33,7 +38,12 @@ import { mergePlan } from "../../src/modules/admin/merge.ts";
 import { mergeSlice } from "../../src/modules/admin/service.ts";
 import * as game from "../../src/modules/game/service.ts";
 import { MAX_MEMBERS, RESOLVE_STATEMENTS, resolveChallenge } from "../../src/modules/groups/service.ts";
-import { ATTACHMENT_STATEMENTS, deliver, notifyMany } from "../../src/modules/notifications/service.ts";
+import {
+  ATTACHMENT_STATEMENTS,
+  deliver,
+  notifyMany,
+  registerConsumers as registerNotificationConsumers,
+} from "../../src/modules/notifications/service.ts";
 import { type HeavyUser, heavyUser } from "../contract/heavy.ts";
 import { signup } from "../fixtures/auth.ts";
 import { testDb, uniqueEmail } from "../fixtures/db.ts";
@@ -338,19 +348,179 @@ describe("D1 queries per invocation", () => {
     expect(again.stats.statements).toBeLessThanOrEqual(6);
   }, 120_000);
 
-  it("each cron tick, every job of it included, fits one invocation", async () => {
+  it("each cron tick fits one invocation on a busy database, and so does every message it sends", async () => {
+    // A tick on an empty database proves little: seed every job's candidates, well past one pack each.
+    const now = Date.now();
+    const { db } = testDb();
+    const zones = [
+      "UTC",
+      "Asia/Kolkata",
+      "America/New_York",
+      "Europe/London",
+      "Asia/Tokyo",
+      "Australia/Sydney",
+    ];
+    const people = await crowd(240, "busy");
+    const admin = await signup();
+    await db.update(users).set({ role: "admin" }).where(eq(users.id, admin.userId));
+    const owner = people[0] as string;
+    const stale = now - 9 * DAY;
+    await seed([
+      // Every local hour has people whose habits remind now, and every person has a snooze that just ran out.
+      ...people.map((userId, i) =>
+        db
+          .update(profiles)
+          .set({ timezone: zones[i % zones.length] as string })
+          .where(eq(profiles.userId, userId)),
+      ),
+      ...people.flatMap((userId, i) =>
+        Array.from({ length: 2 }, (_, k) =>
+          db.insert(habits).values({
+            id: uuid7(now),
+            userId,
+            name: `Habit ${k}`,
+            nameFold: `habit ${k}`,
+            startedOn: utcDay(now - 30 * DAY),
+            remindHour: (i + k) % 24,
+            snoozedUntil: now - 60_000,
+            createdAt: now,
+            updatedAt: now,
+          }),
+        ),
+      ),
+      // 600 notes whose delivery never finished, past one claim (500).
+      ...Array.from({ length: 600 }, (_, i) =>
+        db.insert(notifications).values({
+          id: uuid7(now - 10 * 60_000),
+          userId: people[i % people.length] as string,
+          kind: "test",
+          category: "social",
+          title: "Hello",
+          createdAt: now - 10 * 60_000,
+          updatedAt: now - 10 * 60_000,
+        }),
+      ),
+      // 120 finished challenges, two people each.
+      ...Array.from({ length: 120 }, (_, i) => {
+        const id = uuid7(now);
+        return [
+          db.insert(challenges).values({
+            id,
+            createdAt: now,
+            updatedAt: now,
+            title: `Done ${i}`,
+            startsOn: utcDay(now - 20 * DAY),
+            endsOn: utcDay(now - 5 * DAY),
+            creatorId: owner,
+            inviteCode: `b${crypto.randomUUID().replaceAll("-", "").slice(0, 7)}`,
+          }),
+          ...[owner, people[1 + (i % 50)] as string].map((userId) =>
+            db
+              .insert(challengeParticipants)
+              .values({ id: uuid7(now), challengeId: id, userId, createdAt: now, updatedAt: now }),
+          ),
+        ];
+      }).flat(),
+      // A week-old import and export job per person, past one sweep's chunk.
+      ...people.flatMap((userId) => [
+        db.insert(importJobs).values({
+          id: uuid7(stale),
+          userId,
+          kind: "account",
+          objectKey: `imports/${uuid7(stale)}`,
+          size: 1,
+          createdAt: stale,
+          updatedAt: stale,
+        }),
+        db.insert(exportJobs).values({
+          id: uuid7(stale),
+          userId,
+          kind: "json",
+          createdAt: stale,
+          updatedAt: stale,
+        }),
+      ]),
+      // New app errors for the hourly alert, past ALERT_LIMIT.
+      ...Array.from({ length: 30 }, (_, i) =>
+        db.insert(clientErrors).values({
+          id: uuid7(now),
+          fingerprint: `busy-${i}-${crypto.randomUUID()}`,
+          message: `Busy error ${i}`,
+          firstSeen: now - 60_000,
+          lastSeen: now - 60_000,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      ),
+    ]);
+    // 60 accounts whose deletion grace ran out, past one purge pack.
+    const leaving = await crowd(60, "gone");
+    await seed(
+      leaving.map((userId) =>
+        db
+          .update(profiles)
+          .set({ deletionScheduledAt: now - DAY })
+          .where(eq(profiles.userId, userId)),
+      ),
+    );
+
     const reg = createJobRegistry();
     registerJobs(reg);
-    for (const [trigger, minute] of [
-      ["quarter", 2],
-      ["quarter", 17],
-      ["frequent", 5],
-      ["daily", 23],
+    const consumers = createConsumerRegistry();
+    registerJobConsumers(consumers);
+    registerNotificationConsumers(consumers);
+    const sent: Record<string, number> = {};
+    const hour = now - (now % 3_600_000);
+    const day = now - (now % DAY);
+    /** A job context whose `env.JOBS` is `queue`, as the delivery test builds one. */
+    const queued = (queue: ReturnType<typeof recordingQueue>) => {
+      const cfg = loadConfig(env);
+      if (!cfg.ok) throw new Error(cfg.reasons.join("; "));
+      return createCtx(
+        { ...env, JOBS: queue as unknown as Queue },
+        cfg.config,
+        createExecutionContext(),
+        "t",
+      );
+    };
+    for (const [trigger, at] of [
+      ["quarter", hour + 2 * 60_000],
+      ["quarter", hour + 17 * 60_000],
+      ["frequent", hour + 5 * 60_000],
+      ["daily", day + 3 * 3_600_000 + 23 * 60_000],
     ] as const) {
-      const ctx = jobCtx();
-      const at = Date.UTC(2026, 9, 20, trigger === "daily" ? 3 : 10, minute);
-      await runTick(ctx, trigger, at, { registry: reg, queue: recordingQueue() });
-      expect(ctx.stats.statements, `${trigger} :${minute}`).toBeLessThanOrEqual(FREE);
+      const queue = recordingQueue();
+      const ctx = queued(queue);
+      const report = await runTick(ctx, trigger, at, { registry: reg, queue });
+      expect(report, trigger).not.toBeNull();
+      for (const [job, r] of Object.entries(report ?? {}))
+        expect(r, `${trigger}: ${job}`).not.toHaveProperty("error");
+      expect(ctx.stats.statements, `${trigger} tick`).toBeLessThanOrEqual(FREE);
+      // Each message is its own invocation in production: run every one, and every one they send, on a fresh
+      // context, holding each to the budget.
+      for (let done = 0; done < queue.messages.length; done++) {
+        const msg = queue.messages[done] as (typeof queue.messages)[number];
+        const kind = msg.type === "job-slice" ? `job-slice:${msg.job}` : msg.type;
+        sent[kind] = (sent[kind] ?? 0) + 1;
+        const one = queued(queue);
+        const meta = { id: "m", attempts: 1 };
+        if (msg.type === "job-slice") await consumers.get("job-slice")?.(one, msg, meta);
+        else if (msg.type === "purge") await consumers.get("purge")?.(one, msg, meta);
+        else if (msg.type === "deliver") await consumers.get("deliver")?.(one, msg, meta);
+        else throw new Error(`unexpected ${msg.type}`);
+        expect(one.stats.statements, `${trigger}: ${JSON.stringify(msg).slice(0, 80)}`).toBeLessThanOrEqual(
+          FREE,
+        );
+      }
     }
-  });
+    // The work went out in packs: one challenge a message, 500 claimed notes in deliver packs, purges of 50.
+    expect(sent).toMatchObject({ "job-slice:challenges": 120, purge: 2 });
+    expect(sent.deliver).toBeGreaterThanOrEqual(25);
+    // The hourly tick resolved nothing inline: every challenge went out alone and is resolved by now.
+    const open = await db
+      .select({ n: count() })
+      .from(challenges)
+      .where(and(eq(challenges.creatorId, owner), sql`${challenges.resolvedAt} IS NULL`));
+    expect(open[0]?.n).toBe(0);
+  }, 180_000);
 });

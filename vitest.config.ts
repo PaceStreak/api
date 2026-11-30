@@ -1,13 +1,41 @@
 import { generateKeyPairSync } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { experimental_readRawConfig } from "wrangler";
 
 const root = import.meta.dirname;
 
 // Tests get their bindings only from this file: never from a developer's .env or .dev.vars.
 process.env.CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV = "false";
 process.env.CLOUDFLARE_INCLUDE_PROCESS_ENV = "false";
+
+/**
+ * Wrangler reads `.dev.vars` from beside whichever config file it is given, with no switch to turn that off, so a
+ * developer's real SMTP or Brevo key would reach the test Worker. The pool is therefore pointed at a copy of
+ * wrangler.jsonc (same bindings, paths made absolute) in a directory that never holds a `.dev.vars`.
+ */
+function testWranglerConfig(): string {
+  const { rawConfig } = experimental_readRawConfig({ config: path.join(root, "wrangler.jsonc") });
+  const abs = (p: string | undefined) => (p === undefined ? p : path.resolve(root, p));
+  const fixD1 = (dbs: typeof rawConfig.d1_databases) =>
+    dbs?.map((d) => ({ ...d, migrations_dir: abs(d.migrations_dir) }));
+  const { $schema: _schema, ...rest } = rawConfig as typeof rawConfig & { $schema?: string };
+  const config = {
+    ...rest,
+    main: abs(rawConfig.main),
+    d1_databases: fixD1(rawConfig.d1_databases),
+    env: Object.fromEntries(
+      Object.entries(rawConfig.env ?? {}).map(([k, e]) => [k, { ...e, d1_databases: fixD1(e.d1_databases) }]),
+    ),
+  };
+  const dir = path.join(root, "node_modules", ".cache", "vitest-wrangler");
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "wrangler.json");
+  writeFileSync(file, JSON.stringify(config, null, 2));
+  return file;
+}
 
 // Fixed, obviously fake secrets: tests must never depend on real credentials.
 const TEST_KEY = btoa("not-a-secret-test-key-32-bytes!!"); // 32 bytes, base64
@@ -25,7 +53,7 @@ export default defineConfig(async () => {
     plugins: [
       cloudflareTest({
         main: "./src/index.ts",
-        wrangler: { configPath: "./wrangler.jsonc" },
+        wrangler: { configPath: testWranglerConfig() },
         miniflare: {
           bindings: {
             TEST_MIGRATIONS: migrations,
@@ -43,9 +71,10 @@ export default defineConfig(async () => {
             VAPID_PRIVATE_JWK: JSON.stringify(vapid),
             VAPID_PUBLIC_KEY,
             TURNSTILE_SECRET_KEY: "",
-            R2_ACCESS_KEY_ID: "test-access-key",
-            R2_SECRET_ACCESS_KEY: "test-secret-key",
-            // Pinned: the pool also reads a developer's .dev.vars, which may set it to 1 for e2e runs.
+            // Mail transport secrets stay unset: MAILER is console, and no real key can reach a test.
+            BREVO_API_KEY: "",
+            SMTP_USER: "",
+            SMTP_PASSWORD: "",
             IP_LIMITS_OFF: "0",
           },
         },

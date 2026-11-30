@@ -2,13 +2,25 @@
 import { and, count, countDistinct, desc, eq, gte, lt, sql } from "drizzle-orm";
 import type { Db } from "../../db/client.ts";
 import type { ExplainCase } from "../../db/explain.ts";
-import { authFailures, clientErrors, securityEvents, users } from "../../db/schema/index.ts";
+import {
+  authFailures,
+  clientErrors,
+  type ErrorSource,
+  securityEvents,
+  users,
+} from "../../db/schema/index.ts";
 
-/** Distinct crash groups kept at once; resolving (deleting) one frees its slot. */
+/** Distinct client-reported crash groups kept at once; resolving (deleting) one frees its slot. */
 export const MAX_GROUPS = 1000;
+/**
+ * Server, job and dead-letter groups have their own allowance, so the public, unauthenticated client reports can
+ * never fill the table and keep a server error out.
+ */
+export const MAX_SERVER_GROUPS = 200;
 
 export interface ClientErrorRow {
   id: string;
+  source: ErrorSource;
   fingerprint: string;
   message: string;
   stack: string | null;
@@ -19,21 +31,29 @@ export interface ClientErrorRow {
 }
 
 /**
- * The fingerprint upsert with the MAX_GROUPS bound in one statement: a known fingerprint always counts; a new
- * one is inserted only while fewer than MAX_GROUPS groups exist. An empty RETURNING means "not received".
+ * The fingerprint upsert with its source's bound in one statement: a known fingerprint always counts; a new one
+ * is inserted only while that side (client reports, or everything the server records) has fewer groups than its
+ * cap. A conflict updates only a row of the same source, so a crafted client report that hashes to a server
+ * group's fingerprint cannot touch it. An empty RETURNING means "not received".
  * (`INSERT ... SELECT ... WHERE` needs its WHERE for SQLite to parse the trailing ON CONFLICT.)
  */
-export const upsertClientError = (db: Db, e: ClientErrorRow) =>
-  db.run(sql`INSERT INTO client_errors
-      (id, created_at, updated_at, fingerprint, message, stack, path, release, user_agent, count, first_seen, last_seen)
-    SELECT ${e.id}, ${e.now}, ${e.now}, ${e.fingerprint}, ${e.message}, ${e.stack}, ${e.path}, ${e.release},
-           ${e.userAgent}, 1, ${e.now}, ${e.now}
-     WHERE EXISTS (SELECT 1 FROM client_errors WHERE fingerprint = ${e.fingerprint})
-        OR (SELECT count(*) FROM client_errors) < ${MAX_GROUPS}
+export const upsertClientError = (db: Db, e: ClientErrorRow) => {
+  const client = e.source === "client";
+  const room = client
+    ? sql`(SELECT count(*) FROM client_errors WHERE source = 'client') < ${MAX_GROUPS}`
+    : sql`(SELECT count(*) FROM client_errors WHERE source <> 'client') < ${MAX_SERVER_GROUPS}`;
+  return db.run(sql`INSERT INTO client_errors
+      (id, created_at, updated_at, source, fingerprint, message, stack, path, release, user_agent, count,
+       first_seen, last_seen)
+    SELECT ${e.id}, ${e.now}, ${e.now}, ${e.source}, ${e.fingerprint}, ${e.message}, ${e.stack}, ${e.path},
+           ${e.release}, ${e.userAgent}, 1, ${e.now}, ${e.now}
+     WHERE EXISTS (SELECT 1 FROM client_errors WHERE fingerprint = ${e.fingerprint}) OR ${room}
     ON CONFLICT (fingerprint) DO UPDATE SET
       count = count + 1, last_seen = excluded.last_seen, updated_at = excluded.updated_at,
       path = excluded.path, user_agent = excluded.user_agent, release = excluded.release
+     WHERE client_errors.source = excluded.source
     RETURNING id`);
+};
 
 export const listClientErrors = (db: Db) =>
   db.select().from(clientErrors).orderBy(desc(clientErrors.lastSeen)).limit(100);
@@ -89,8 +109,8 @@ export const explain: ExplainCase[] = [
   {
     name: "ops.upsertClientError",
     build: () =>
-      sql`SELECT 1 WHERE EXISTS (SELECT 1 FROM client_errors WHERE fingerprint = ${"f"}) OR (SELECT count(*) FROM client_errors) < 1000`,
-    scanOk: "client_errors holds at most MAX_GROUPS (1000) rows",
+      sql`SELECT 1 WHERE EXISTS (SELECT 1 FROM client_errors WHERE fingerprint = ${"f"}) OR (SELECT count(*) FROM client_errors WHERE source = 'client') < 1000`,
+    scanOk: "client_errors holds at most MAX_GROUPS + MAX_SERVER_GROUPS (1200) rows",
   },
   {
     name: "ops.listClientErrors",

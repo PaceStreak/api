@@ -7,6 +7,7 @@
 import { type Ctx, createCtx, type Deferrer } from "../ctx.ts";
 import { loadConfig } from "../env.ts";
 import { createLogger } from "../lib/logger.ts";
+import { type Failure, recordFailures } from "../modules/ops/service.ts";
 import { dispatchDeliver, type JobQueue } from "./dispatch.ts";
 import { type JobReport, recordHeartbeat } from "./heartbeat.ts";
 import { acquireLease, releaseLease } from "./leases.ts";
@@ -133,6 +134,7 @@ export async function runTick(
   }
   const tick: Tick = { trigger, cron: CRONS[trigger], scheduledTime, now: started, queue };
   const report: JobReport = {};
+  const failures: Failure[] = [];
   try {
     for (const name of slotsFor(trigger, scheduledTime)) {
       const handler = registry.get(name);
@@ -149,10 +151,13 @@ export async function runTick(
       } catch (err) {
         ctx.log.error("job failed", err, { job: name });
         report[name] = { error: err instanceof Error ? err.name : "Error" };
+        failures.push({ source: "job", where: `cron:${trigger} ${name}`, err });
       }
     }
     const end = ctx.clock.now();
-    await recordHeartbeat(ctx.db, ctx.log, report, end - started, end);
+    await recordHeartbeat(ctx.db, ctx.log, report, end - started, end, trigger);
+    // After the heartbeat, in its own batch: a tick that spent its D1 budget still records that it ran.
+    await recordFailures(ctx, failures);
   } finally {
     await releaseLease(ctx.db, lease, ctx.clock.now()).catch((err: unknown) => {
       ctx.log.error("lease not released", err, { trigger });

@@ -13,6 +13,7 @@ import { loadConfig } from "./env.ts";
 import { HttpError, isConstraintError, SAVED_TWICE, SERVER_ERROR } from "./lib/errors.ts";
 import { cors, parseOrigins, versionHeader } from "./lib/http.ts";
 import { createLogger } from "./lib/logger.ts";
+import { recordFailures } from "./modules/ops/service.ts";
 
 export type App = Hono<AppEnv>;
 
@@ -106,8 +107,13 @@ export function createApp(mount: (app: App) => void): App {
     if (err instanceof HTTPException) {
       return c.json({ detail: err.message }, err.status as ContentfulStatusCode);
     }
-    const log = c.var.ctx?.log ?? createLogger();
-    log.error(`Unhandled error on ${c.req.method} ${c.req.routePath}`, err);
+    const ctx = c.var.ctx;
+    const log = ctx?.log ?? createLogger();
+    const where = `${c.req.method} ${c.req.routePath}`;
+    log.error(`Unhandled error on ${where}`, err);
+    // Into the crash groups the hourly error_alerts email reads: the route pattern, never the URL or the caller.
+    // Before the request context exists (the config gate) there is no database to write to; the log has it.
+    ctx?.defer(recordFailures(ctx, [{ source: "server", where, err }]));
     return c.json({ detail: SERVER_ERROR }, 500);
   });
 

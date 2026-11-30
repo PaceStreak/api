@@ -30,8 +30,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Reads every table through D1's query API: the export endpoint refused an account D1 Edit token. The same
-      # token writes the one backup_runs row once the copy is committed.
+      # Reads every table through D1's query API: the export endpoint refused the token. Once the copy is committed
+      # the script upserts the one backup_runs row; the current token is refused writes (code 7500), so that step
+      # only warns until the token is given D1 Edit, and /health/backup keeps answering never_ran.
       - name: Copy D1 into Neon
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

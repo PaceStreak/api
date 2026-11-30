@@ -24,7 +24,7 @@ running a modified version over a network must offer its source to its users.
 | Hostname | `api.pacestreak.com`, a Workers custom domain |
 | Consumer | [`PaceStreak/app`](https://github.com/PaceStreak/app) at `app.pacestreak.com` |
 | Deploys | Workers Builds: a push to `main` applies D1 migrations, then deploys; staging by hand with `--env staging` |
-| Monitoring | `/health`, `/health/ready`, `/health/worker` (each cron trigger), `/health/backup` (the nightly Neon copy) on [`status.pacestreak.com`](https://status.pacestreak.com); the hourly `error_alerts` email for app crashes, server 500s, failed jobs and dead letters |
+| Monitoring | `/health`, `/health/ready`, `/health/worker` (each cron trigger) on [`status.pacestreak.com`](https://status.pacestreak.com), and `/health/backup` (the nightly Neon copy; it reads `never_ran` until the backup token may write D1, see `.github/workflows/backup.yml`); the hourly `error_alerts` email for app crashes, server 500s, failed jobs and dead letters |
 
 Everything deployable is declared in [`wrangler.jsonc`](./wrangler.jsonc).
 

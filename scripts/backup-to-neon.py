@@ -17,7 +17,8 @@ Tables are read in pages by rowid (keyset: each page starts after the last rowid
 however deep into a table it is.
 
 With `--api`, once the copy is committed in Postgres the script records it in D1's `backup_runs` row `neon`
-(finished time, tables, rows): one upsert through the same query endpoint. `GET /health/backup` reads it and
+(finished time, tables, rows): one upsert through the same query endpoint. That needs the token to have D1 Edit;
+with a read-only token the copy still succeeds and the record is skipped with a warning. `GET /health/backup` reads it and
 answers `stale` once the newest copy is older than 36 hours. Counts only, never data.
 
 Needs only the standard library and `psql` on PATH. Prints counts, never data.
@@ -178,8 +179,13 @@ def main(dump_path: str, url: str) -> None:
     total = sum(n for _, n in counts)
     print(f"{len(tables)} tables, {total} rows copied to schema {LIVE}")
     if dump_path == "--api":
-        record_run(len(tables), total)
-        print("backup_runs updated")
+        # The copy is safe in Postgres by now. Recording it needs D1 write access; a read-only token can't, and
+        # that must not turn a good backup red. It shows as a warning, and /health/backup keeps saying so.
+        try:
+            record_run(len(tables), total)
+            print("backup_runs updated")
+        except SystemExit as e:
+            print(f"::warning::Backup copied, but not recorded for /health/backup: {e}")
 
 
 if __name__ == "__main__":

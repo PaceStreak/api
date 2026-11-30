@@ -613,7 +613,9 @@ D1 Time Travel keeps 7 days on Workers Free (30 on Paid):
 A restore rewinds the whole database, every user included. Older than that,
 or with D1 itself unavailable, the nightly copy in Neon Postgres (schema
 `d1_backup`, `.github/workflows/backup.yml`) is the off-host fallback;
-`GET /health/backup` says whether it is fresh.
+`GET /health/backup` says whether it is fresh, once the backup token may
+write D1 (until then it answers `never_ran`; the workflow's own failure
+email is the alarm).
 ```
 
 In `## Email stopped working after a DNS change`, replace the Brevo detail

@@ -4,7 +4,7 @@
  *
  * - Export: one guarded write (rate counter + security event), then one read batch for every section. Always built
  *   inline: on Workers Paid the inline export cap is unlimited (DESIGN.md §2), so `export_jobs` stays unused.
- * - Import: inline up to `INLINE_IMPORT_BYTES` (one context read, one atomic write of `json_each` bulk inserts, then
+ * - Import: inline up to `INLINE_IMPORT_BYTES`, 256 KiB (one context read, one atomic write of `json_each` bulk inserts, then
  *   game's `rebuild`); larger files are staged in R2 and imported by `import-slice` queue messages, and the
  *   response carries the additive `"queued": true` (DESIGN.md §13).
  * - Calendar feed: rate counter and every read in one batch, then the colo Cache API for five minutes.
@@ -80,8 +80,12 @@ import * as repo from "./repo.ts";
 
 const MiB = 1024 * 1024;
 export const MAX_IMPORT_BYTES = 25 * MiB;
-/** Larger files are staged in R2 and imported by queue slices. */
-export const INLINE_IMPORT_BYTES = 4 * MiB;
+/**
+ * Larger files are staged in R2 and imported by queue slices. 256 KiB is DESIGN.md §13's Free-plan figure: the inline
+ * path parses, plans, writes and rebuilds in the request, which the Free plan gives 10 ms of CPU; the app already
+ * answers `queued` with "Importing in the background".
+ */
+export const INLINE_IMPORT_BYTES = 256 * 1024;
 /** Bytes of the staged file one `import-slice` message reads. */
 export const SLICE_BYTES = MiB;
 export const MAX_ATTACHMENT_BYTES = 10 * MiB;

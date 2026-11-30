@@ -30,6 +30,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 NEW, LIVE = "d1_backup_new", "d1_backup"
@@ -80,8 +81,16 @@ def d1(sql: str, params: list | None = None) -> list[dict]:
         data=json.dumps({"sql": sql, **({"params": params} if params else {})}).encode(),
         headers={"Authorization": f"Bearer {env['CLOUDFLARE_API_TOKEN']}", "Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=60) as res:
-        body = json.load(res)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as res:
+            body = json.load(res)
+    except urllib.error.HTTPError as e:
+        # Cloudflare's answer names the cause (a read-only token, an SQL error); it carries no data or secret.
+        try:
+            errors = json.load(e).get("errors")
+        except ValueError:
+            errors = None
+        raise SystemExit(f"D1 query failed: HTTP {e.code} {errors}") from None
     if not body.get("success"):
         raise SystemExit(f"D1 query failed: {body.get('errors')}")
     return body["result"][0]["results"]

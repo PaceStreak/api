@@ -251,6 +251,19 @@ export interface FileImportResult {
   new_exercises?: string[];
   problems: string[];
   more_problems: number;
+  /** Files over 256 KiB: the counts are zeros and the work runs in the background. */
+  queued?: boolean;
+  job_id?: string;
+}
+
+/** `GET /workouts/import/{job_id}` for a queued file import. */
+export interface FileImportJob {
+  id: string;
+  status: "queued" | "running" | "done" | "failed";
+  error: string | null;
+  result: FileImportResult | null;
+  created_at: string;
+  finished_at: string | null;
 }
 
 export interface LevelInfo {

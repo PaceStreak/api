@@ -21,7 +21,7 @@ async function logSession(userId: string) {
     userId,
     discipline: "run",
     startedAt: now,
-    localDate: "2026-10-14",
+    localDate: new Date(now).toISOString().slice(0, 10),
     clientUpdatedAt: now,
     seq: seq++,
   });

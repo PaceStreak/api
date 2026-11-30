@@ -4,14 +4,21 @@
  * wrapper's total for the request, so an N+1 on a large account fails here by construction.
  */
 import { and, desc, eq, isNull } from "drizzle-orm";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { workouts } from "../../src/db/schema/index.ts";
+import { T0, useFixedClock } from "../fixtures/clock.ts";
 import { testDb } from "../fixtures/db.ts";
 import { api, jsonOf } from "../fixtures/http.ts";
 import { upload } from "../fixtures/profile.ts";
 import { type HeavyUser, heavyUser } from "./heavy.ts";
 
-const today = () => new Date().toISOString().slice(0, 10);
+/**
+ * The clock is pinned to midday on the day the heavy account's history ends (`heavyUserData`'s `until`,
+ * 2026-10-14), so every read sees an account active up to "today" whatever the real date: unpinned, the default
+ * month of `/me/recap/month` drifted past the data and the route answered 404 instead of being measured.
+ */
+const NOW = T0;
+const today = () => new Date(NOW).toISOString().slice(0, 10);
 const iso = (ms: number) => new Date(ms).toISOString();
 
 /** Reads and their budgets: 1 for an auth-gated read, 0 for static data, 2 where the change log says so. */
@@ -69,8 +76,13 @@ const READS: [string, number][] = [
 describe("round-trip budgets on the heavy user", () => {
   let h: HeavyUser;
   beforeAll(async () => {
+    useFixedClock(NOW);
     h = await heavyUser();
   }, 120_000);
+  // test/setup.ts restores the system clock after every test.
+  beforeEach(() => {
+    useFixedClock(NOW);
+  });
 
   it.each(READS)("GET %s stays within %i round trip(s)", async (raw, budget) => {
     const path = raw.replace(":habit", h.habitId).replace(":today", today());
@@ -87,8 +99,8 @@ describe("round-trip budgets on the heavy user", () => {
     };
     const workout = {
       discipline: "run",
-      started_at: iso(Date.now() - 3_600_000),
-      client_updated_at: iso(Date.now()),
+      started_at: iso(NOW - 3_600_000),
+      client_updated_at: iso(NOW),
       duration_sec: 1800,
       distance_m: 5000,
     };
@@ -97,7 +109,7 @@ describe("round-trip budgets on the heavy user", () => {
     const ops = Array.from({ length: 50 }, () => ({
       op: "put",
       id: crypto.randomUUID(),
-      client_updated_at: iso(Date.now()),
+      client_updated_at: iso(NOW),
       workout,
     }));
     expect(await trips("/v1/workouts/batch", "POST", { ops })).toBeLessThanOrEqual(3);
@@ -151,7 +163,7 @@ describe("round-trip budgets on the heavy user", () => {
         {
           id: crypto.randomUUID(),
           discipline: "run",
-          started_at: iso(Date.now() - 86_400_000),
+          started_at: iso(NOW - 86_400_000),
           duration_sec: 1200,
           distance_m: 3000,
         },
@@ -163,11 +175,11 @@ describe("round-trip budgets on the heavy user", () => {
     const ops = Array.from({ length: 200 }, (_, i) => ({
       op: "put",
       id: crypto.randomUUID(),
-      client_updated_at: iso(Date.now()),
+      client_updated_at: iso(NOW),
       workout: {
         discipline: "strength",
-        started_at: iso(Date.now() - (i + 2) * 86_400_000),
-        client_updated_at: iso(Date.now()),
+        started_at: iso(NOW - (i + 2) * 86_400_000),
+        client_updated_at: iso(NOW),
         duration_sec: 3600,
         sets: Array.from({ length: 10 }, (_, k) => ({
           exercise_id: k % 2 === 0 ? "back-squat" : "bench-press",

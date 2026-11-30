@@ -617,9 +617,23 @@ function plan(ctx: Ctx, l: Loaded, opts: RecomputeOptions, prefix: readonly Stmt
   // The records projection, replaced for the scoped keys only.
   if (replaced !== null) {
     writes.push(db.run(repo.deleteRecordsSql(userId, recordKeys === null ? null : [...recordKeys])));
+    // Chunked by size, not count: a full rebuild replaces every record ever set, and 500 rows a statement grew
+    // past the Free plan's 50 D1 queries per invocation on a long history. The rows are ASCII (ids, keys, numbers,
+    // dates), so their JSON length is their byte length, and 1 MB stays inside D1's 2 MB value limit.
     const rows = recordRows(replaced, now);
-    for (let i = 0; i < rows.length; i += 500)
-      writes.push(repo.insertRecords(db, userId, rows.slice(i, i + 500), now));
+    let part: typeof rows = [];
+    let size = 0;
+    for (const r of rows) {
+      const n = JSON.stringify(r).length + 1;
+      if (size + n > RECORD_CHUNK_BYTES && part.length > 0) {
+        writes.push(repo.insertRecords(db, userId, part, now));
+        part = [];
+        size = 0;
+      }
+      part.push(r);
+      size += n;
+    }
+    if (part.length > 0) writes.push(repo.insertRecords(db, userId, part, now));
   }
   const previousRecords = new Set(l.stored.map((r) => `${r.key}\u0000${r.achievedOn}`));
   const newRecords = snap.events
@@ -905,9 +919,12 @@ export const publicOutcome = ({ snapshot: _, ...o }: Outcome & { snapshot: Snaps
 
 /**
  * Most D1 statements `rebuild` spends (the aggregate refresh, the recompute's read and write, a records projection
- * in 500-row inserts); test/jobs/d1-limits.test.ts measures it on the heavy account.
+ * in 1 MB inserts, about 4,000 records each); test/jobs/d1-limits.test.ts measures it on the heavy account.
  */
 export const REBUILD_STATEMENTS = 24;
+
+/** JSON bytes of record rows per insert statement (`plan`). */
+const RECORD_CHUNK_BYTES = 1_000_000;
 
 /** Rebuilds every aggregate from source rows, then recomputes with every record key (merge, import, restore). */
 export async function rebuild(ctx: Ctx, userId: string, opts: { notify?: boolean } = {}): Promise<Outcome> {

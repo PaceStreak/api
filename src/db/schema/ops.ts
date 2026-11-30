@@ -112,6 +112,18 @@ export const rateCounters = sqliteTable(
   (t) => [index("ix_rate_counters_window_start").on(t.windowStart)],
 );
 
+/**
+ * Off-host backups that finished (`name` "neon": the nightly copy into Neon Postgres). Written by
+ * `scripts/backup-to-neon.py` through D1's query API after its Postgres transaction commits; read by
+ * `GET /health/backup`.
+ */
+export const backupRuns = sqliteTable("backup_runs", {
+  name: text().primaryKey(),
+  finishedAt: ms().notNull(),
+  tableCount: integer().notNull(),
+  rowCount: integer().notNull(),
+});
+
 /** Cron overlap guard: `UPDATE ... SET until=? WHERE name=? AND until<?` (self-seeding UPSERT). */
 export const jobLeases = sqliteTable("job_leases", {
   name: text().primaryKey(),

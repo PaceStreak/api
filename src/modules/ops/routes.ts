@@ -33,6 +33,11 @@ export const healthRoutes = new Hono<AppEnv>()
   .get("/worker", async (c) => {
     const r = await service.worker(c.var.ctx);
     return c.json(r.body, r.status);
+  })
+  // The nightly off-host copy (Neon), for the status page: ok, or 503 once it is older than 36 hours.
+  .get("/backup", async (c) => {
+    const r = await service.backup(c.var.ctx);
+    return c.json(r.body, r.status);
   });
 
 /** Seconds `/v1/config` may be cached: it changes only with a deploy. */

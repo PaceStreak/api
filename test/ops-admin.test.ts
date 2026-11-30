@@ -1,11 +1,12 @@
 /** Health, crash reports and the admin routes (spec/core.md §1, spec/misc.md §3), through the real Worker. */
-import { SELF } from "cloudflare:test";
+import { env, SELF } from "cloudflare:test";
 import { count, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import {
   activityEvents,
   auditLog,
   authFailures,
+  backupRuns,
   clientErrors,
   comments,
   notifications,
@@ -18,7 +19,7 @@ import {
 import { STALE_AFTER_SECONDS } from "../src/jobs/heartbeat.ts";
 import { checkHandle, isReserved, mentionsBrand } from "../src/lib/handles.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
-import { fingerprint, MAX_GROUPS, urlPath } from "../src/modules/ops/service.ts";
+import { BACKUP_STALE_AFTER_HOURS, fingerprint, MAX_GROUPS, urlPath } from "../src/modules/ops/service.ts";
 import { makeRole, signupAs } from "./fixtures/admin.ts";
 import { signup } from "./fixtures/auth.ts";
 import { testDb } from "./fixtures/db.ts";
@@ -84,6 +85,32 @@ describe("health", () => {
     const stale = await SELF.fetch("https://api.test/health/worker");
     expect(stale.status).toBe(503);
     expect((await jsonOf<{ status: string }>(stale)).status).toBe("stale");
+  });
+});
+
+describe("backup health", () => {
+  it("never_ran, then ok while the Neon copy is under 36 hours old, then stale; a verdict only", async () => {
+    await db.delete(backupRuns);
+    const never = await SELF.fetch("https://api.test/health/backup");
+    expect([never.status, await never.json()]).toEqual([503, { status: "never_ran" }]);
+
+    // What scripts/backup-to-neon.py writes through D1's query API once Postgres committed.
+    const stamp = (finishedAt: number) =>
+      env.DB.prepare(
+        "INSERT INTO backup_runs (name, finished_at, table_count, row_count) VALUES ('neon', ?, ?, ?) " +
+          "ON CONFLICT (name) DO UPDATE SET finished_at = excluded.finished_at, " +
+          "table_count = excluded.table_count, row_count = excluded.row_count",
+      )
+        .bind(finishedAt, 80, 12345)
+        .run();
+    await stamp(Date.now() - 2 * 3_600_000);
+    const ok = await SELF.fetch("https://api.test/health/backup");
+    expect([ok.status, await ok.json()]).toEqual([200, { status: "ok" }]);
+
+    await stamp(Date.now() - (BACKUP_STALE_AFTER_HOURS * 3_600_000 + 60_000));
+    const stale = await SELF.fetch("https://api.test/health/backup");
+    expect([stale.status, await stale.json()]).toEqual([503, { status: "stale" }]);
+    await db.delete(backupRuns);
   });
 });
 

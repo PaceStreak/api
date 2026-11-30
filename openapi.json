@@ -132,6 +132,26 @@
         }
       }
     },
+    "/health/backup": {
+      "get": {
+        "operationId": "getHealthBackup",
+        "tags": [
+          "ops"
+        ],
+        "summary": "The nightly off-host copy (Neon), for the status page: ok, or 503 once it is older than 36 hours.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/auth/passkeys": {
       "get": {
         "operationId": "getAuthPasskeys",

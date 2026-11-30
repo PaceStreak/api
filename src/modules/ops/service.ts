@@ -38,6 +38,26 @@ export async function worker(ctx: Ctx) {
   }
 }
 
+/** The nightly Neon copy is stale once its newest finished run is older than this: one missed night, plus slack. */
+export const BACKUP_STALE_AFTER_HOURS = 36;
+
+/**
+ * `/health/backup`: 200 `{"status":"ok"}` while the newest off-host copy finished within 36 hours, else 503 with
+ * `stale`, `never_ran` or `unknown` (the read failed). A verdict only: no time, table or row counts.
+ */
+export async function backup(ctx: Ctx): Promise<{ status: 200 | 503; body: { status: string } }> {
+  try {
+    const [rows] = await runBatch(ctx.db, [repo.lastBackup(ctx.db)]);
+    const run = rows?.[0];
+    if (run === undefined) return { status: 503, body: { status: "never_ran" } };
+    const fresh = ctx.clock.now() - run.finishedAt <= BACKUP_STALE_AFTER_HOURS * 3_600_000;
+    return fresh ? { status: 200, body: { status: "ok" } } : { status: 503, body: { status: "stale" } };
+  } catch (err) {
+    ctx.log.error("backup health read failed", err);
+    return { status: 503, body: { status: "unknown" } };
+  }
+}
+
 /** The admin panel's view of the scheduler (Python `worker_state()`), for /v1/admin/metrics. */
 export const workerStateStmt = readHeartbeatStmt;
 export { workerState };

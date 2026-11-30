@@ -4,6 +4,7 @@ import type { Db } from "../../db/client.ts";
 import type { ExplainCase } from "../../db/explain.ts";
 import {
   authFailures,
+  backupRuns,
   clientErrors,
   type ErrorSource,
   securityEvents,
@@ -54,6 +55,14 @@ export const upsertClientError = (db: Db, e: ClientErrorRow) => {
      WHERE client_errors.source = excluded.source
     RETURNING id`);
 };
+
+/** The nightly Neon copy's last finished run (`scripts/backup-to-neon.py`). */
+export const lastBackup = (db: Db) =>
+  db
+    .select({ finishedAt: backupRuns.finishedAt })
+    .from(backupRuns)
+    .where(eq(backupRuns.name, "neon"))
+    .limit(1);
 
 export const listClientErrors = (db: Db) =>
   db.select().from(clientErrors).orderBy(desc(clientErrors.lastSeen)).limit(100);
@@ -118,6 +127,7 @@ export const explain: ExplainCase[] = [
     scanOk: "index-ordered scan, LIMIT 100",
   },
   { name: "ops.deleteClientError", build: (db) => deleteClientError(db, "x") },
+  { name: "ops.lastBackup", build: (db) => lastBackup(db) },
   { name: "ops.failuresByKind", build: (db) => failuresByKind(db, 0), scanOk: ADMIN_SCAN },
   { name: "ops.failuresByIp", build: (db) => failuresByIp(db, 0), scanOk: ADMIN_SCAN },
   { name: "ops.failuresByAccount", build: (db) => failuresByAccount(db, 0), scanOk: ADMIN_SCAN },

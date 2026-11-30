@@ -23,6 +23,7 @@
   "javascript": {
     "formatter": { "quoteStyle": "double", "semicolons": "always", "trailingCommas": "all" }
   },
+  "markdown": { "formatter": { "enabled": false } },
   "assist": { "actions": { "source": { "organizeImports": "on" } } },
   "linter": {
     "enabled": true,
@@ -35,6 +36,7 @@
         "useConst": "error",
         "noParameterAssign": "error"
       },
+      "complexity": { "useMathMinMax": "off" },
       "correctness": { "noUnusedImports": "error", "noUnusedVariables": "error" },
       "nursery": {
         "noFloatingPromises": "error",

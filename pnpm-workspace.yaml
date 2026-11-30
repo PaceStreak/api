@@ -1,3 +1,7 @@
 allowBuilds:
   esbuild: true
   workerd: true
+overrides:
+  # drizzle-kit's deprecated @esbuild-kit loader pins esbuild 0.18 (GHSA-67mh-4wv8-2f99, dev-server only).
+  # It only calls transform, which 0.25 keeps; drizzle-kit itself already ships 0.25.
+  "@esbuild-kit/core-utils>esbuild": 0.25.12

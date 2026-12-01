@@ -7,8 +7,9 @@ import { createExecutionContext, env } from "cloudflare:test";
 import { and, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { type Ctx, createCtx } from "../src/ctx.ts";
-import { customExercises, importJobs, notifications, workouts } from "../src/db/schema/index.ts";
+import { customExercises, importJobs, notifications, profiles, workouts } from "../src/db/schema/index.ts";
 import { loadConfig } from "../src/env.ts";
+import { housekeeping, purgeAccounts } from "../src/jobs/tasks/maintenance.ts";
 import { d1Budget } from "../src/lib/plan.ts";
 import {
   fileImportSlice,
@@ -129,6 +130,98 @@ describe("queued workout file imports", () => {
       result: { found: 600, imported: 0, duplicates: 600 },
     });
   }, 120_000);
+
+  it("a last slice redelivered after its write committed still queues the rebuild", async () => {
+    const { db } = testDb();
+    const user = await seedUser(db);
+    const queue = recordingQueue();
+    const ctx = queuedCtx(queue);
+    const res = (await importFile(
+      ctx,
+      authedBatch(ctx.db, user),
+      request("runs.csv", activityCsv(2 * WRITE_SESSIONS + 100)),
+    )) as Json;
+    const jobId = res.job_id as string;
+    // The parse and the first two slices.
+    for (let i = 0; i < 3; i++) await fileImportSlice(queuedCtx(queue), jobId);
+    // The last slice commits, then the queue refuses the rebuild: the message throws and is retried.
+    const flaky: RecordingQueue = {
+      ...recordingQueue(),
+      async sendBatch() {
+        throw new Error("queue unavailable");
+      },
+    };
+    await expect(fileImportSlice(queuedCtx(flaky), jobId)).rejects.toThrow("queue unavailable");
+    expect((await db.select().from(importJobs).where(eq(importJobs.id, jobId)))[0]?.status).toBe("done");
+    // The retry finds the job done; the sessions it wrote must still reach the streak and the records.
+    const retry = recordingQueue();
+    await fileImportSlice(queuedCtx(retry), jobId);
+    expect(retry.messages).toContainEqual({ type: "recompute", userId: user.userId, full: true });
+  });
+
+  it("an inline import retried after its rebuild could not be queued queues it on the retry", async () => {
+    const { db } = testDb();
+    const user = await seedUser(db);
+    const small = activityCsv(3);
+    expect(small.length).toBeLessThan(INLINE_FILE_BYTES);
+    const flaky: RecordingQueue = {
+      ...recordingQueue(),
+      async sendBatch() {
+        throw new Error("queue unavailable");
+      },
+    };
+    const ctx = queuedCtx(flaky);
+    await expect(importFile(ctx, authedBatch(ctx.db, user), request("runs.csv", small))).rejects.toThrow(
+      "queue unavailable",
+    );
+    // The app retries the upload: every session is already there, and the rebuild must still be asked for.
+    const queue = recordingQueue();
+    const again = queuedCtx(queue);
+    const res = (await importFile(again, authedBatch(again.db, user), request("runs.csv", small))) as Json;
+    expect(res).toMatchObject({ imported: 0, duplicates: 3 });
+    expect(queue.messages).toContainEqual({ type: "recompute", userId: user.userId, full: true });
+  });
+
+  it("an unfinished import's parsed sessions go with the account and with the weekly sweep", async () => {
+    const { db } = testDb();
+    const csv = activityCsv(2 * WRITE_SESSIONS + 100);
+    const staged = async (user: Awaited<ReturnType<typeof seedUser>>) => {
+      const queue = recordingQueue();
+      const ctx = queuedCtx(queue);
+      const res = (await importFile(ctx, authedBatch(ctx.db, user), request("runs.csv", csv))) as Json;
+      await fileImportSlice(queuedCtx(queue), res.job_id as string); // the parse: `<key>.parsed` holds the sessions
+      const [job] = await db
+        .select()
+        .from(importJobs)
+        .where(eq(importJobs.id, res.job_id as string));
+      const key = job?.objectKey ?? "";
+      expect(await env.STAGING.head(`${key}.parsed`)).not.toBeNull();
+      return { id: res.job_id as string, key };
+    };
+
+    // The account is deleted while the import is still running (or stuck): nothing of it may stay in R2.
+    const leaving = await seedUser(db);
+    const a = await staged(leaving);
+    await db
+      .update(profiles)
+      .set({ deletionScheduledAt: Date.now() - 1000 })
+      .where(eq(profiles.userId, leaving.userId));
+    expect(await purgeAccounts(queuedCtx(recordingQueue()), [leaving.userId])).toBe(1);
+    expect(await env.STAGING.head(a.key)).toBeNull();
+    expect(await env.STAGING.head(`${a.key}.parsed`)).toBeNull();
+
+    // A job left behind for a week is swept with both objects.
+    const stays = await seedUser(db);
+    const b = await staged(stays);
+    await db
+      .update(importJobs)
+      .set({ createdAt: Date.now() - 8 * DAY })
+      .where(eq(importJobs.id, b.id));
+    await housekeeping(queuedCtx(recordingQueue()));
+    expect(await db.select().from(importJobs).where(eq(importJobs.id, b.id))).toEqual([]);
+    expect(await env.STAGING.head(b.key)).toBeNull();
+    expect(await env.STAGING.head(`${b.key}.parsed`)).toBeNull();
+  });
 
   it("a large Strong export creates its custom exercises once across slices", async () => {
     const { db } = testDb();

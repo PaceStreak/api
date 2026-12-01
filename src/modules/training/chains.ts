@@ -174,15 +174,30 @@ export async function updateChain(ctx: Ctx, authed: AuthedBatch, id: string, bod
   return { id };
 }
 
+/**
+ * Archives a chain inside a recompute: archiving the first chain makes the next one the main chain, and the stored
+ * streak (leaderboards, buddies, groups) must follow it now, not at the next write.
+ */
 export async function archiveChain(ctx: Ctx, authed: AuthedBatch, id: string) {
-  const [, chains] = await authed.read(repo.liveChains(ctx.db, authed.userId));
-  if (!chains.some((c) => c.id === id)) throw notFound("Not found");
-  if (chains.length <= 1) throw conflict("You need at least one streak");
-  await authed.write(
-    ctx.db
-      .update(streakChains)
-      .set({ archived: true, updatedAt: ctx.clock.now() })
-      .where(and(eq(streakChains.id, id), eq(streakChains.userId, authed.userId))),
+  const now = ctx.clock.now();
+  await recompute(
+    ctx,
+    authed.userId,
+    { notify: false },
+    {
+      authed,
+      apply: (l) => {
+        if (!l.inputs.chains.some((c) => c.id === id)) throw notFound("Not found");
+        if (l.inputs.chains.length <= 1) throw conflict("You need at least one streak");
+        l.inputs.chains = l.inputs.chains.filter((c) => c.id !== id);
+        return [
+          ctx.db
+            .update(streakChains)
+            .set({ archived: true, updatedAt: now })
+            .where(and(eq(streakChains.id, id), eq(streakChains.userId, authed.userId))),
+        ];
+      },
+    },
   );
 }
 

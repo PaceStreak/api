@@ -395,6 +395,31 @@ export const touchRoutines = (db: Db, userId: string, ids: readonly string[], no
     .set({ lastUsedAt: now, updatedAt: now })
     .where(and(eq(routines.userId, userId), inJson(routines.id, ids)));
 
+/**
+ * Before deleting a gear item or a gym: unlinks the caller's sessions that name it, each with a fresh `seq`, so every
+ * device's `/workouts/changes` hears that the link is gone. The foreign key's `ON DELETE SET NULL` alone changes the
+ * rows without moving `seq`, and the apps would keep showing a deleted shoe or gym. Two statements: the cursor moves
+ * by the number of sessions, then each takes its own value in `seq` order (a shared `seq` could be split across two
+ * pages of the feed and skipped).
+ */
+export function unlinkSessions(
+  userId: string,
+  col: "gear_id" | "gym_id",
+  id: string,
+  now: number,
+): [SQL, SQL] {
+  const c = W(col);
+  const linked = sql`FROM workouts WHERE user_id = ${userId} AND ${c} = ${id}`;
+  return [
+    sql`INSERT INTO sync_seq (id, value) SELECT 1, count(*) ${linked}
+      ON CONFLICT (id) DO UPDATE SET value = value + excluded.value`,
+    sql`UPDATE workouts SET ${c} = NULL, updated_at = ${now},
+        seq = (SELECT value FROM sync_seq WHERE id = 1) - r.n + r.rn
+      FROM (SELECT id, row_number() OVER (ORDER BY seq, id) AS rn, count(*) OVER () AS n ${linked}) AS r
+      WHERE workouts.id = r.id`,
+  ];
+}
+
 // ---- imports --------------------------------------------------------------------------------------------------
 
 /** Live workouts in a time window (the ±3 minute duplicate check of every imported session). */
@@ -834,6 +859,12 @@ const cases: Case[] = [
   { name: "training.deleteEventsOf", build: (db) => deleteEventsOf(db, IDS), scanOk: JSON_ROWS },
   { name: "training.upsertEvents", build: (db) => upsertEvents(db, [ROW])[0] ?? sql``, scanOk: JSON_ROWS },
   { name: "training.touchRoutines", build: (db) => touchRoutines(db, "u", IDS, 1), scanOk: JSON_ROWS },
+  { name: "training.unlinkSessions.bump", build: () => unlinkSessions("u", "gear_id", "g", 1)[0] },
+  {
+    name: "training.unlinkSessions.update",
+    build: () => unlinkSessions("u", "gym_id", "g", 1)[1],
+    scanOk: "r is the caller's sessions that name the item, found through ix_workouts_gym_id / gear_id",
+  },
   { name: "training.workoutsBetween", build: (db) => workoutsBetween(db, "u", 1, 2) },
   { name: "training.allCustoms", build: (db) => allCustoms(db, "u") },
   { name: "training.insertCustoms", build: (db) => insertCustoms(db, [ROW])[0] ?? sql``, scanOk: JSON_ROWS },

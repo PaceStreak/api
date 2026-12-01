@@ -11,6 +11,17 @@ import { pyRound } from "../../lib/format.ts";
 import { localParts, parseInstant, zone } from "../../lib/time.ts";
 
 export const MAX_BYTES = 15 * 1024 * 1024;
+
+/**
+ * At most `n` UTF-16 units of `s` (what the workout schema counts), never half of a surrogate pair: a lone half
+ * is stored as three U+FFFD, which makes the text longer than the limit, and the app could then never save the
+ * session back.
+ */
+export function clip(s: string, n: number): string {
+  if (s.length <= n) return s;
+  const last = s.charCodeAt(n - 1);
+  return s.slice(0, last >= 0xd800 && last <= 0xdbff ? n - 1 : n);
+}
 export const MAX_SESSIONS = 5000;
 const MAX_DURATION_S = 48 * 3600;
 const MAX_DISTANCE_M = 1_000_000;
@@ -493,7 +504,7 @@ export function parseGpxFile(data: Uint8Array, discipline: string | null = null)
         durationSec: duration || null,
         distanceM: distance ? pyRound(distance, 1) : null,
         elevationM: elevations.length > 0 ? pyRound(climb, 1) : null,
-        title: (track.name ?? "").slice(0, 80) || null,
+        title: clip(track.name ?? "", 80) || null,
         splits: kmSplits(trackPts),
         avgHr: avg,
         maxHr: max,
@@ -678,8 +689,8 @@ export function parseCsvFile(data: Uint8Array, tz: string, discipline: string | 
           durationSec: dur,
           distanceM: distance,
           elevationM: num(pick(cells, cols.elevation_m)),
-          title: (pick(cells, cols.title) ?? "").slice(0, 80) || null,
-          notes: (pick(cells, cols.notes) ?? "").slice(0, 1000) || null,
+          title: clip(pick(cells, cols.title) ?? "", 80) || null,
+          notes: clip(pick(cells, cols.notes) ?? "", 1000) || null,
           effort: effort !== null && effort >= 1 && effort <= 10 ? Math.trunc(effort) : null,
           feel: feel !== null && feel >= 1 && feel <= 5 ? Math.trunc(feel) : null,
         }),

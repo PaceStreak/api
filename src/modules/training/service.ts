@@ -8,6 +8,7 @@ import { fileImportSlice } from "./imports.ts";
 
 export { photoWipe } from "./body.ts";
 export { hrSummary, kmSplits, zoneSeconds } from "./importers.ts";
+export { stagedImportKeys } from "./imports.ts";
 export { blockWeek } from "./personal.ts";
 export {
   MAX_PLANS,

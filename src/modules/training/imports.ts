@@ -32,6 +32,7 @@ import { enqueueRebuild } from "../game/service.ts";
 import { dispatchNotified, notify } from "../notifications/service.ts";
 import {
   check,
+  clip,
   ImportFormatError,
   MAX_BYTES,
   MAX_SESSIONS,
@@ -283,6 +284,9 @@ interface FileJobState extends UploadOptions {
 
 const parsedKey = (objectKey: string) => `${objectKey}.parsed`;
 
+/** Every R2 object a file import job may have staged: the upload and, once parsed, its sessions. */
+export const stagedImportKeys = (objectKey: string) => [objectKey, parsedKey(objectKey)];
+
 /** Stages a large file and answers at once: zero counts, `queued`, and the job to ask about. */
 async function queueImport(ctx: Ctx, authed: AuthedBatch, bytes: Uint8Array, opts: UploadOptions) {
   // Refuse what the first bytes already rule out, as the inline path would.
@@ -367,7 +371,16 @@ function jobBatch(ctx: Ctx, userId: string): Batch {
 export async function fileImportSlice(ctx: Ctx, jobId: string): Promise<void> {
   const [jobs] = await runBatch(ctx.db, [repo.fileImportJob(ctx.db, jobId)] as const);
   const job = jobs[0];
-  if (job === undefined || (job.status !== "queued" && job.status !== "running")) return;
+  if (job === undefined) return;
+  if (job.status === "done") {
+    // A message delivered again after the last slice committed: what follows that commit (the rebuild, the staged
+    // objects' removal) may never have run, and both are safe to repeat. The note is left to the delivery sweep.
+    const result = (job.counts as { result?: { imported?: number } } | null)?.result;
+    if ((result?.imported ?? 0) > 0) await enqueueRebuild(ctx, job.userId);
+    await ctx.env.STAGING.delete(stagedImportKeys(job.objectKey));
+    return;
+  }
+  if (job.status !== "queued" && job.status !== "running") return;
   const state = job.state as unknown as FileJobState;
   const now = ctx.clock.now();
   // The note's id is fixed up front, so it can be delivered after a batch whose results are not returned here.
@@ -399,7 +412,7 @@ export async function fileImportSlice(ctx: Ctx, jobId: string): Promise<void> {
   ];
   const cleanUp = async () => {
     dispatchNotified(ctx, [{ id: noteId }]);
-    await ctx.env.STAGING.delete([job.objectKey, parsedKey(job.objectKey)]);
+    await ctx.env.STAGING.delete(stagedImportKeys(job.objectKey));
   };
   const fail = async (error: string) => {
     await runBatch(ctx.db, finish("failed", error, null));
@@ -511,15 +524,22 @@ async function write(
   tz: string,
   candidates: readonly Candidate[],
   pre: readonly Stmt[],
-  opts: { post?: (w: Written) => Stmt[]; rebuild?: boolean } = {},
+  opts: { post?: (w: Written) => Stmt[]; rebuild?: boolean; seenBefore?: boolean } = {},
 ): Promise<Written & { importedIds: Set<string> }> {
   const db = ctx.db;
   const uid = authed.userId;
   const now = ctx.clock.now();
   const out = { imported: 0, duplicates: 0, sets: 0, importedIds: new Set<string>() };
+  // Sessions of this very file already written (an upload retried after its rebuild could not be queued): the
+  // rebuild is asked for again, since nothing else would ever fold them into the streak. It is idempotent.
+  let seenBefore = opts.seenBefore ?? false;
+  const rebuildIfSeen = async () => {
+    if (seenBefore && opts.rebuild !== false) await enqueueRebuild(ctx, uid);
+  };
   if (candidates.length === 0) {
     const stmts = [...pre, ...(opts.post?.(out) ?? [])];
     if (stmts.length > 0) await authed.write(...(stmts as [Stmt, ...Stmt[]]));
+    await rebuildIfSeen();
     return out;
   }
   const times = candidates.map((c) => c.startedAt);
@@ -546,6 +566,7 @@ async function write(
     // Someone else's row under this id (only possible by a forged collision) is never touched.
     const foreign = existing.some((w) => w.id === c.id && w.userId !== uid);
     if (clash || foreign || (old !== undefined && old.deletedAt === null)) {
+      if (old !== undefined && old.deletedAt === null && old.source === "import") seenBefore = true;
       out.duplicates++;
       continue;
     }
@@ -603,12 +624,15 @@ async function write(
   const stmts: Stmt[] = [...pre];
   if (rows.length > 0) {
     stmts.push(repo.bumpSeq(db, rows.length), ...repo.upsertWorkouts(db, rows, rows.length));
-    if (revived.length > 0) stmts.push(repo.deleteSetsOf(db, uid, revived));
+    // A session imported again after it was deleted is live: its trash entry would offer to restore it.
+    if (revived.length > 0)
+      stmts.push(repo.deleteSetsOf(db, uid, revived), repo.deleteTrash(db, uid, "workout", revived));
     stmts.push(...repo.insertSets(db, setRows));
   }
   stmts.push(...(opts.post?.(out) ?? []));
   if (stmts.length > 0) await authed.write(...(stmts as [Stmt, ...Stmt[]]));
   if (rows.length > 0 && opts.rebuild !== false) await enqueueRebuild(ctx, uid);
+  else await rebuildIfSeen();
   return out;
 }
 
@@ -664,15 +688,15 @@ async function importLifting(
   const exerciseId = (name: string) => {
     const known = resolved.get(name);
     if (known !== undefined) return known;
-    let found = matchExercise(name, EXERCISES) ?? byName.get(name.trim().toLowerCase().slice(0, 60)) ?? null;
+    let found = matchExercise(name, EXERCISES) ?? byName.get(clip(name.trim().toLowerCase(), 60)) ?? null;
     if (found === null) {
       if (customs.length + created.length >= MAX_CUSTOMS)
         throw conflict(`This file has more new exercises than your custom-exercise limit (${MAX_CUSTOMS}).`);
       const [pattern, equipment, primary] = guessPattern(name);
       const id = uuid7(now);
-      created.push({ id, name: name.trim().slice(0, 60), pattern, equipment, primary });
+      created.push({ id, name: clip(name.trim(), 60), pattern, equipment, primary });
       found = `${CUSTOM_PREFIX}${id}`;
-      byName.set(name.trim().toLowerCase().slice(0, 60), found);
+      byName.set(clip(name.trim().toLowerCase(), 60), found);
     }
     resolved.set(name, found);
     return found;
@@ -685,6 +709,7 @@ async function importLifting(
   });
   const db = ctx.db;
   const candidates: Candidate[] = [];
+  let seenBefore = false;
   if (sessions.length > 0) {
     const times = sessions.map((x) => x.s.startedAt);
     const [, existing, window] = await authed.read(
@@ -700,6 +725,8 @@ async function importLifting(
     for (const x of sessions) {
       const old = byId.get(x.id);
       const clash = live.some((t) => t >= x.s.startedAt - WINDOW_MS && t <= x.s.startedAt + WINDOW_MS);
+      if (old !== undefined && old.userId === uid && old.deletedAt === null && old.source === "import")
+        seenBefore = true;
       if (clash || (old !== undefined && (old.deletedAt === null || old.userId !== uid))) continue;
       live.push(x.s.startedAt);
       fresh.push(x);
@@ -764,6 +791,7 @@ async function importLifting(
   const w = await write(ctx, authed, tz, candidates, pre, {
     post: (x) => extra.post(counts(x)),
     rebuild: extra.rebuild,
+    seenBefore,
   });
   return counts(w);
 }

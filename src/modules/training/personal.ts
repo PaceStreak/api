@@ -32,6 +32,12 @@ const today = (ctx: Ctx, prof: Parameters<typeof profileOf>[0]) => {
 
 // ---- gear -----------------------------------------------------------------------------------------------------
 
+/** `repo.unlinkSessions` as two statements for a write batch, ahead of the delete. */
+function unlink(ctx: Ctx, userId: string, col: "gear_id" | "gym_id", id: string): [Stmt, Stmt] {
+  const [bump, update] = repo.unlinkSessions(userId, col, id, ctx.clock.now());
+  return [ctx.db.run(bump), ctx.db.run(update)];
+}
+
 export const MAX_GEAR = 30;
 type GearRow = typeof gear.$inferSelect;
 type Usage = { dist: number; n: number; last: string | null };
@@ -139,9 +145,10 @@ export async function updateGear(ctx: Ctx, authed: AuthedBatch, id: string, body
   return gearOut(g, usageMap(usage).get(id));
 }
 
-/** Sessions that used it keep everything but the link (FK `ON DELETE SET NULL`). */
+/** Sessions that used it keep everything but the link, with a fresh `seq` so every device hears of it. */
 export async function deleteGear(ctx: Ctx, authed: AuthedBatch, id: string) {
-  const [rows] = await authed.write(
+  const [, , rows] = await authed.write(
+    ...unlink(ctx, authed.userId, "gear_id", id),
     ctx.db
       .delete(gear)
       .where(and(eq(gear.id, id), eq(gear.userId, authed.userId)))
@@ -225,7 +232,8 @@ export async function updateGym(ctx: Ctx, authed: AuthedBatch, id: string, body:
 }
 
 export async function deleteGym(ctx: Ctx, authed: AuthedBatch, id: string) {
-  const [rows] = await authed.write(
+  const [, , rows] = await authed.write(
+    ...unlink(ctx, authed.userId, "gym_id", id),
     ctx.db
       .delete(gyms)
       .where(and(eq(gyms.id, id), eq(gyms.userId, authed.userId)))

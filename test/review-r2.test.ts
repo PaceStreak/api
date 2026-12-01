@@ -319,3 +319,59 @@ describe("blocks", () => {
     expect(unread).toBe(unreadBefore - 2);
   });
 });
+
+describe("authenticator sign-in challenges", () => {
+  async function totpAccount() {
+    const me = await signup();
+    const setup = await ok(await api("/v1/auth/2fa/setup", { method: "POST", token: me.token }));
+    const enable = await ok(
+      await api("/v1/auth/2fa/enable", {
+        token: me.token,
+        json: { password: PASSWORD, code: await totpAt(setup.secret, Date.now()) },
+      }),
+    );
+    return { ...me, secret: setup.secret as string, codes: enable.recovery_codes as string[] };
+  }
+  const challenge = async (client: Client, email: string): Promise<string> => {
+    const res = await ok(await client.call("/v1/auth/login", { json: { email, password: PASSWORD } }));
+    expect(res.method).toBe("totp");
+    return res.mfa_token;
+  };
+
+  it("die after five wrong codes, and sign-in starts over", async () => {
+    const me = await totpAccount();
+    const client = new Client();
+    const token = await challenge(client, me.email);
+    // A code from ten minutes ago: always wrong now.
+    const wrong = await totpAt(me.secret, Date.now() - 600_000);
+    for (let i = 0; i < 5; i++) {
+      const res = await client.call("/v1/auth/2fa/verify", { json: { mfa_token: token, code: wrong } });
+      expect(res.status).toBe(401);
+    }
+    const late = await client.call("/v1/auth/2fa/verify", {
+      json: { mfa_token: token, code: await totpAt(me.secret, Date.now()) },
+    });
+    expect(late.status).toBe(401);
+    // A recovery code cannot revive it either.
+    const rescue = await client.call("/v1/auth/2fa/verify", {
+      json: { mfa_token: token, code: me.codes[0] },
+    });
+    expect(rescue.status).toBe(401);
+    // A fresh sign-in gets a fresh challenge.
+    const again = await challenge(client, me.email);
+    const res = await client.call("/v1/auth/2fa/verify", { json: { mfa_token: again, code: me.codes[0] } });
+    expect(res.status, await res.clone().text()).toBe(200);
+  });
+
+  it("are single use", async () => {
+    const me = await totpAccount();
+    const client = new Client();
+    const token = await challenge(client, me.email);
+    const first = await client.call("/v1/auth/2fa/verify", { json: { mfa_token: token, code: me.codes[0] } });
+    expect(first.status, await first.clone().text()).toBe(200);
+    const second = await client.call("/v1/auth/2fa/verify", {
+      json: { mfa_token: token, code: me.codes[1] },
+    });
+    expect(second.status).toBe(401);
+  });
+});

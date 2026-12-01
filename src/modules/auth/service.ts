@@ -381,9 +381,19 @@ export async function login(
   if (ctx.cfg.requireVerifiedEmail && !user.isVerified && !emailCodesApply(ctx, user))
     throw forbidden("Email address not verified");
   if (user.totpEnabled) {
+    // A challenge row, like an emailed code's, so the token's wrong codes are counted and it works once. It has no
+    // code of its own (no HMAC equals "totp").
+    const id = uuid7(now);
+    await commit(ctx, [
+      repo.insertLoginChallenge(
+        ctx.db,
+        { id, userId: user.id, codeHmac: "totp", expiresAt: now + MFA_EXPIRES_IN * 1000 },
+        now,
+      ),
+    ]);
     return {
       mfa_required: true,
-      mfa_token: await mfaToken(ctx, user.id, user.tokenVersion),
+      mfa_token: await mfaToken(ctx, user.id, user.tokenVersion, { jti: id }),
       expires_in: MFA_EXPIRES_IN,
       method: "totp",
     };
@@ -442,6 +452,7 @@ async function emailChallenge(
 }
 
 const CHALLENGE = "Invalid or expired challenge";
+const TOO_MANY_TOTP = "Too many wrong codes. Sign in again.";
 
 /** A new email code for a pending sign-in: one per minute, five per hour per account. */
 export async function resendLoginCode(ctx: Ctx, body: { mfa_token: string }, meta: Meta) {
@@ -1232,19 +1243,28 @@ export async function mfaVerify(
   let codeMailed = false;
   let trusted: string | undefined;
   if (u.totpEnabled) {
+    // The sign-in's challenge: five wrong codes (authenticator or recovery) end it, and it signs in once.
+    const ch = chs[0];
+    if (ch === undefined || ch.userId !== u.id || ch.usedAt !== null) throw unauthorized(CHALLENGE);
+    if (ch.attempts >= SETTINGS.emailCodeMaxAttempts) throw unauthorized(TOO_MANY_TOTP);
+    const live = abortUnless(ctx.db, repo.loginCodeLive(ch.id, SETTINGS.emailCodeMaxAttempts, now));
+    const close = repo.useLoginChallenge(ctx.db, ch.id, now);
     const step = await freshTotpStep(ctx, u, body.code);
     if (step !== null) {
       before = [
+        live,
         abortUnless(ctx.db, repo.totpStepFresh(u.id, step)),
         repo.setTotpStep(ctx.db, u.id, step, now),
+        close,
       ];
     } else {
       const r = await recovery();
       if (r === null) {
+        await commit(ctx, [repo.bumpLoginAttempts(ctx.db, ch.id)]);
         await recordFailure(ctx, "mfa", meta, { userId: u.id });
         throw unauthorized("Invalid code");
       }
-      before = r;
+      before = [live, ...r, close];
     }
   } else {
     const ch = chs[0];

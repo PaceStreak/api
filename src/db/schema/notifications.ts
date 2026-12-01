@@ -65,6 +65,12 @@ export const pushSubscriptions = sqliteTable(
     p256dh: text().notNull(),
     auth: text().notNull(),
     userAgent: text(),
+    /**
+     * The session that subscribed, so signing that session out (or every other one, on a password change) drops
+     * this device's pushes with it. Not a foreign key: sessions are revoked, not deleted. NULL on rows from before
+     * it was recorded.
+     */
+    sessionId: text(),
     lastSuccessAt: ms(),
     failures: integer().notNull().default(0),
   },

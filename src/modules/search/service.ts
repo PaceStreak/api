@@ -22,14 +22,31 @@ function pyTitle(s: string): string {
   return out;
 }
 
+/** `s` lowercased one code point at a time, as `snippet` lowercases the text it searches. */
+const lowerEach = (s: string) =>
+  Array.from(s)
+    .map((c) => c.toLowerCase())
+    .join("");
+
 /** Python `_snippet`: up to 90 characters around the first match, with ellipses where it was cut. */
 export function snippet(text: string | null, q: string): string | null {
   if (!text) return null;
   const chars = Array.from(text);
-  const lower = text.toLowerCase();
-  const at = lower.indexOf(q.toLowerCase());
-  // Python indexes code points; count them up to the match.
-  const atChars = at < 0 ? -1 : Array.from(lower.slice(0, at)).length;
+  // Python indexes code points. Each one is lowercased on its own, remembering where it starts in the lowercased
+  // text: lowercasing can change the length ("İ" becomes two code points), so an offset into the lowercased text
+  // is not one into `chars`.
+  const starts: number[] = [];
+  let lower = "";
+  for (const ch of chars) {
+    starts.push(lower.length);
+    lower += ch.toLowerCase();
+  }
+  const at = lower.indexOf(lowerEach(q));
+  let atChars = -1;
+  if (at >= 0) {
+    atChars = 0;
+    while (atChars + 1 < starts.length && (starts[atChars + 1] ?? Number.POSITIVE_INFINITY) <= at) atChars++;
+  }
   if (atChars < 0 || chars.length <= WIDTH) return chars.slice(0, WIDTH).join("");
   const start = Math.max(0, atChars - Math.floor(WIDTH / 3));
   return (

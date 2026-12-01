@@ -454,6 +454,12 @@ export const README =
   "including social data; these CSVs cover training, and photos/ holds any\n" +
   "progress photos you backed up.\n";
 
+/** The README's note when the CSV export could not bundle every backed-up photo. */
+export const photosLeftOut = (left: number, total: number) =>
+  `\n${left} of your ${total} progress photos ${left === 1 ? "was" : "were"} left out of this download: ` +
+  "together they are more than one download can carry. They are still backed up in PaceStreak, where each\n" +
+  "can be opened and saved, and the JSON export lists every one.\n";
+
 export interface Sheet {
   name: string;
   data: string;

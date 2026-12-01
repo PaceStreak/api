@@ -380,7 +380,13 @@ export async function subscribe(
     repo.upsertSubscription(
       ctx.db,
       body.endpoint,
-      { userId: authed.userId, p256dh, auth, userAgent: (userAgent ?? "").slice(0, 400) },
+      {
+        userId: authed.userId,
+        p256dh,
+        auth,
+        userAgent: (userAgent ?? "").slice(0, 400),
+        sessionId: authed.principal.sessionId,
+      },
       uuid7(now),
       now,
     ),
@@ -501,6 +507,20 @@ export async function deliver(ctx: Ctx, ids: readonly string[]): Promise<void> {
   }
 }
 
+/**
+ * Security notices (a new sign-in, a changed address, a deletion scheduled, a push test) are mailed from the codes'
+ * reserve of the daily budget, so each account's are counted: past `BUCKETS.securityNotice` a day, the notice stays
+ * in the app and on push but is not mailed. Without it, one account repeating any of them could spend the reserve
+ * and leave nobody a sign-in code. One statement.
+ */
+async function securityNoticeAllowed(ctx: Ctx, userId: string, now: number): Promise<boolean> {
+  const cap = perUser(ctx.db, BUCKETS.securityNotice, userId, now);
+  const [rows] = await runBatch(ctx.db, [cap.counter] as const);
+  if ((rows[0]?.count ?? 0) <= BUCKETS.securityNotice.limit) return true;
+  ctx.log.warn("security notice cap reached: not mailed");
+  return false;
+}
+
 /** D1 statements a backup note's attachment costs: the packed export read (`exportPacked`). */
 export const ATTACHMENT_STATEMENTS = 16;
 /** Statements a delivery reserves for its own reads and the closing write batch. */
@@ -542,8 +562,12 @@ async function deliverPart(ctx: Ctx, ids: string[]): Promise<string[]> {
     const channels0 = channelsFor(note.channels, note.category, ctx.cfg.emailEnabled);
     const pushes = channels0.push ? (byUser.get(note.userId) ?? []).length : 0;
     const cost = pushes + (channels0.email ? 1 : 0);
-    // An email also claims its slot in the daily mail budget: one statement.
-    const reads = (note.data?.export_attachment ? ATTACHMENT_STATEMENTS : 0) + (channels0.email ? 1 : 0);
+    // An email also claims its slot in the daily mail budget: one statement; a security notice's, its account's
+    // daily notice count first: one more.
+    const reads =
+      (note.data?.export_attachment ? ATTACHMENT_STATEMENTS : 0) +
+      (channels0.email ? 1 : 0) +
+      (channels0.email && note.category === "security" ? 1 : 0);
     if (sent.length > 0 && (cost > subrequestsLeft || reads > statementsLeft)) {
       left.push(note.id);
       continue;
@@ -586,7 +610,8 @@ async function deliverPart(ctx: Ctx, ids: string[]): Promise<string[]> {
         !quietDay &&
         note.isActive &&
         (note.isVerified || note.category === "security") &&
-        note.data?.no_email !== true
+        note.data?.no_email !== true &&
+        (note.category !== "security" || (await securityNoticeAllowed(ctx, note.userId, now)))
       ) {
         let text = await emailBody(ctx, note);
         let attachments: Attachment[] | undefined;

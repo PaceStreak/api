@@ -58,6 +58,26 @@ export function mergePlan(db: Db, source: string, dest: string, keepSourceProfil
       if (byTable.has(table)) statements.push(sql`DELETE FROM ${q(table)} WHERE user_id = ${dest}`);
     }
   }
+  if (byTable.has("workouts")) {
+    // Sessions sync by `seq`: moved with the seq they had, they sit below every cursor the destination's devices
+    // already hold, and `/workouts/changes` never hands them over. The cursor moves by the number of sessions,
+    // then each takes its own value in `seq` order (training/repo.ts `unlinkSessions`). These are the plan's
+    // first statements, so they always run in the same atomic slice.
+    const theirs = sql`FROM workouts WHERE user_id = ${source}`;
+    statements.push(
+      sql`INSERT INTO sync_seq (id, value) SELECT 1, count(*) ${theirs}
+        ON CONFLICT (id) DO UPDATE SET value = value + excluded.value`,
+    );
+    counts.set(statements.length, "workouts");
+    statements.push(
+      sql`UPDATE OR IGNORE workouts SET user_id = ${dest},
+          seq = (SELECT value FROM sync_seq WHERE id = 1) - r.n + r.rn
+        FROM (SELECT id, row_number() OVER (ORDER BY seq, id) AS rn, count(*) OVER () AS n ${theirs}) AS r
+        WHERE workouts.id = r.id`,
+    );
+    statements.push(sql`DELETE FROM workouts WHERE user_id = ${source}`);
+    byTable.delete("workouts");
+  }
   for (const [table, columns] of byTable) {
     const t = q(table);
     for (const a of columns) {

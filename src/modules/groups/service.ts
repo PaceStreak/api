@@ -1097,7 +1097,12 @@ export async function assignPlan(
 // ---- announcements --------------------------------------------------------------------------------------------
 
 export async function listAnnouncements(ctx: Ctx, authed: AuthedBatch, groupId: string) {
-  const { rest } = await forMember(ctx, authed, groupId, repo.listAnnouncements(ctx.db, groupId));
+  const { rest } = await forMember(
+    ctx,
+    authed,
+    groupId,
+    repo.listAnnouncements(ctx.db, authed.userId, groupId, utcYear(ctx)),
+  );
   return rest[0].map((a) => ({
     id: a.id,
     body: a.body,

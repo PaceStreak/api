@@ -13,6 +13,7 @@ import {
   groups,
   notifications,
   profiles,
+  pushSubscriptions,
   reports,
   sessions,
   userStats,
@@ -257,7 +258,11 @@ export const setRole = (db: Db, userId: string, role: UserRole, now: number) =>
 export const setActive = (db: Db, userId: string, isActive: boolean, now: number) =>
   db.update(users).set({ isActive, updatedAt: now }).where(eq(users.id, userId));
 
-/** Python `revoke_all_sessions`: every session revoked and the token version bumped. */
+/**
+ * Python `revoke_all_sessions`: every session revoked and the token version bumped, and the devices' push
+ * subscriptions dropped with them (a deactivated account's devices stay quiet if it is turned back on; a merged
+ * account's devices never start receiving the destination's reminders).
+ */
 export const revokeAllSessions = (db: Db, userId: string, now: number) =>
   [
     db
@@ -268,6 +273,7 @@ export const revokeAllSessions = (db: Db, userId: string, now: number) =>
       .update(users)
       .set({ tokenVersion: sql`${users.tokenVersion} + 1`, updatedAt: now })
       .where(eq(users.id, userId)),
+    db.delete(pushSubscriptions).where(eq(pushSubscriptions.userId, userId)),
   ] as const;
 
 export const listAudit = (db: Db) =>

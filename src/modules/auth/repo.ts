@@ -12,6 +12,7 @@ import {
   type OtpPurpose,
   oneTimeTokens,
   passkeys,
+  pushSubscriptions,
   recoveryCodes,
   refreshTokens,
   securityEvents,
@@ -50,8 +51,13 @@ export const userById = (db: Db, id: string) => db.select(userCols).from(users).
 export const emailTaken = (db: Db, email: string) =>
   db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
 
-/** Revoke every session and invalidate every access token (Python `revoke_all_sessions`). */
-export const revokeAllSessions = (db: Db, userId: string, now: number) =>
+/**
+ * Revoke every session and invalidate every access token (Python `revoke_all_sessions`), and drop the push
+ * subscriptions those sessions made: a device signed out everywhere must stop receiving the account's reminders.
+ * `keep` (a password change, which carries this device over to a new session) keeps the subscriptions of session
+ * `from`, now under session `to`.
+ */
+export const revokeAllSessions = (db: Db, userId: string, now: number, keep?: { from: string; to: string }) =>
   [
     db
       .update(sessions)
@@ -61,7 +67,29 @@ export const revokeAllSessions = (db: Db, userId: string, now: number) =>
       .update(users)
       .set({ tokenVersion: sql`${users.tokenVersion} + 1`, updatedAt: now })
       .where(eq(users.id, userId)),
+    ...(keep === undefined
+      ? [db.delete(pushSubscriptions).where(eq(pushSubscriptions.userId, userId))]
+      : [
+          db
+            .update(pushSubscriptions)
+            .set({ sessionId: keep.to })
+            .where(and(eq(pushSubscriptions.userId, userId), eq(pushSubscriptions.sessionId, keep.from))),
+          db
+            .delete(pushSubscriptions)
+            .where(
+              and(
+                eq(pushSubscriptions.userId, userId),
+                sql`${pushSubscriptions.sessionId} IS NOT ${keep.to}`,
+              ),
+            ),
+        ]),
   ] as const;
+
+/** The push subscriptions one session made: they go when it is signed out. */
+export const dropSessionPush = (db: Db, userId: string, sessionId: string) =>
+  db
+    .delete(pushSubscriptions)
+    .where(and(eq(pushSubscriptions.userId, userId), eq(pushSubscriptions.sessionId, sessionId)));
 
 // ---- sessions and refresh tokens --------------------------------------------------------------------------
 
@@ -583,6 +611,17 @@ export const deleteRecoveryCodes = (db: Db, userId: string) =>
 
 export const sessionOwned = (userId: string, sessionId: string) =>
   sql`EXISTS (SELECT 1 FROM sessions WHERE id = ${sessionId} AND user_id = ${userId})`;
+
+/** Logout: the push subscriptions of the session the cookie belongs to (the app drops its own first, if it can). */
+export const dropPushByToken = (db: Db, tokenHash: string) =>
+  db
+    .delete(pushSubscriptions)
+    .where(
+      eq(
+        pushSubscriptions.sessionId,
+        sql`(SELECT session_id FROM refresh_tokens WHERE token_hash = ${tokenHash})`,
+      ),
+    );
 
 /** Logout: revoke the session the cookie belongs to, in one statement. */
 export const revokeSessionByToken = (db: Db, tokenHash: string, now: number) =>

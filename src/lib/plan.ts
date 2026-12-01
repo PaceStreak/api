@@ -26,3 +26,11 @@ export const SUBREQUESTS_PER_INVOCATION: Record<Plan, number> = { free: 50, paid
 /** Subrequests one invocation may plan to spend: 45 on Free. */
 export const subrequestBudget = (plan: Plan): number =>
   Math.floor(SUBREQUESTS_PER_INVOCATION[plan] * BUDGET_SHARE);
+
+/**
+ * Progress-photo bytes one CSV export may bundle (account `exportData`). The zip is built in the request, in
+ * memory (128 MB a Worker), and every photo byte is checksummed (about 5 ms of CPU a MiB, even stored without
+ * compression), so a full backup (up to 500 photos of 2 MiB) can never fit one request; a streamed zip would
+ * bound the memory but not the CPU. Photos past this stay backed up and the export's README says how many.
+ */
+export const EXPORT_PHOTO_BYTES: Record<Plan, number> = { free: 4 * 1024 * 1024, paid: 32 * 1024 * 1024 };

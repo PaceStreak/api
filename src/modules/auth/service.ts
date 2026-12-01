@@ -22,6 +22,7 @@ import {
   forbidden,
   HttpError,
   isConstraintError,
+  slowDown,
   unauthorized,
 } from "../../lib/errors.ts";
 import { mailerFor } from "../../lib/mailer/index.ts";
@@ -254,10 +255,10 @@ async function startSession(
   meta: Meta,
   history: History | undefined,
   before: Stmt[] = [],
-  opts: { recordLogin?: boolean; codeMailed?: boolean } = {},
+  opts: { recordLogin?: boolean; codeMailed?: boolean; sessionId?: string } = {},
 ): Promise<TokenPair> {
   const now = ctx.clock.now();
-  const sessionId = uuid7(now);
+  const sessionId = opts.sessionId ?? uuid7(now);
   const refresh = newRefreshToken();
   const stmts: Stmt[] = [
     ...before,
@@ -381,9 +382,19 @@ export async function login(
   if (ctx.cfg.requireVerifiedEmail && !user.isVerified && !emailCodesApply(ctx, user))
     throw forbidden("Email address not verified");
   if (user.totpEnabled) {
+    // A challenge row, like an emailed code's, so the token's wrong codes are counted and it works once. It has no
+    // code of its own (no HMAC equals "totp").
+    const id = uuid7(now);
+    await commit(ctx, [
+      repo.insertLoginChallenge(
+        ctx.db,
+        { id, userId: user.id, codeHmac: "totp", expiresAt: now + MFA_EXPIRES_IN * 1000 },
+        now,
+      ),
+    ]);
     return {
       mfa_required: true,
-      mfa_token: await mfaToken(ctx, user.id, user.tokenVersion),
+      mfa_token: await mfaToken(ctx, user.id, user.tokenVersion, { jti: id }),
       expires_in: MFA_EXPIRES_IN,
       method: "totp",
     };
@@ -404,9 +415,29 @@ export async function login(
 }
 
 /**
- * Password accepted, email code needed: one write (the challenge), then the email. The MFA token's `jti` is the
- * challenge id. A failed send is a 503 that still carries the challenge, so the owner can finish with a recovery
- * code, but nothing in it signs anyone in.
+ * The caps every emailed sign-in code counts toward, from a new sign-in or a resend: five an hour per account
+ * (`loginCodeResend`) and the account's mailed codes a day (`codeMailAccount`, shared with verification, reset and
+ * email-change codes). Without them, signing in again (or again resending) mailed a code each time, and one known
+ * password could spend the day's mail budget.
+ */
+function signInCodeCaps(ctx: Ctx, userId: string, now: number) {
+  const hourly = perUser(ctx.db, BUCKETS.loginCodeResend, userId, now);
+  const daily = perUser(ctx.db, BUCKETS.codeMailAccount, userId, now);
+  return {
+    counters: [hourly.counter, daily.counter] as const,
+    allowed: sql`(${hourly.allowed} AND ${daily.allowed})`,
+    check: (h: { count: number }[], d: { count: number }[]) => {
+      hourly.check(h);
+      daily.check(d);
+    },
+  };
+}
+
+/**
+ * Password accepted, email code needed: one write (the caps and the challenge), then the email. Over a cap it is
+ * the resend's 429, and nothing is written or sent. The MFA token's `jti` is the challenge id. A failed send is a
+ * 503 that still carries the challenge, so the owner can finish with a recovery code, but nothing in it signs
+ * anyone in.
  */
 async function emailChallenge(
   ctx: Ctx,
@@ -416,18 +447,26 @@ async function emailChallenge(
   const now = ctx.clock.now();
   const id = uuid7(now);
   const code = sixDigitCode();
-  await commit(ctx, [
-    repo.insertLoginChallenge(
-      ctx.db,
-      {
-        id,
-        userId: user.id,
-        codeHmac: await loginCodeHmac(ctx, user.id, code),
-        expiresAt: now + SETTINGS.loginCodeMinutes * MINUTE,
-      },
-      now,
-    ),
-  ]);
+  const caps = signInCodeCaps(ctx, user.id, now);
+  try {
+    await commit(ctx, [
+      ...caps.counters,
+      abortUnless(ctx.db, caps.allowed),
+      repo.insertLoginChallenge(
+        ctx.db,
+        {
+          id,
+          userId: user.id,
+          codeHmac: await loginCodeHmac(ctx, user.id, code),
+          expiresAt: now + SETTINGS.loginCodeMinutes * MINUTE,
+        },
+        now,
+      ),
+    ]);
+  } catch (err) {
+    if (isCondAbort(err)) throw slowDown();
+    throw err;
+  }
   const challenge: MfaChallenge = {
     mfa_required: true,
     mfa_token: await mfaToken(ctx, user.id, user.tokenVersion, { jti: id, expiresIn: EMAIL_MFA_EXPIRES_IN }),
@@ -442,8 +481,9 @@ async function emailChallenge(
 }
 
 const CHALLENGE = "Invalid or expired challenge";
+const TOO_MANY_TOTP = "Too many wrong codes. Sign in again.";
 
-/** A new email code for a pending sign-in: one per minute, five per hour per account. */
+/** A new email code for a pending sign-in: one per minute, within the sign-in code caps (`signInCodeCaps`). */
 export async function resendLoginCode(ctx: Ctx, body: { mfa_token: string }, meta: Meta) {
   const claims = await readToken(ctx, body.mfa_token, "mfa");
   if (claims === null) throw unauthorized(CHALLENGE);
@@ -477,20 +517,20 @@ export async function resendLoginCode(ctx: Ctx, body: { mfa_token: string }, met
       },
     );
   if (wait > 0) throw tooSoon(wait);
-  const limit = perUser(ctx.db, BUCKETS.loginCodeResend, u.id, now);
+  const caps = signInCodeCaps(ctx, u.id, now);
   const code = sixDigitCode();
-  const [counter, updated] = await commit(ctx, [
-    limit.counter,
+  const [hourly, daily, updated] = await commit(ctx, [
+    ...caps.counters,
     repo.resendLoginChallenge(ctx.db, {
       id: ch.id,
       codeHmac: await loginCodeHmac(ctx, u.id, code),
       expiresAt: now + SETTINGS.loginCodeMinutes * MINUTE,
       now,
       cooldownMs: cooldown,
-      allowed: limit.allowed,
+      allowed: caps.allowed,
     }),
   ]);
-  limit.check(counter as { count: number }[]);
+  caps.check(hourly as { count: number }[], daily as { count: number }[]);
   // Lost a race with a parallel resend: that one sent the code.
   if ((updated as unknown[]).length === 0) throw tooSoon(SETTINGS.loginCodeResendSeconds);
   if (!(await sendLoginCodeEmail(mailer(ctx), u.email, code, describeAgent(meta.userAgent))))
@@ -559,17 +599,21 @@ export async function refresh(ctx: Ctx, raw: string | undefined): Promise<TokenP
   throw unauthorized("Invalid refresh token");
 }
 
-/** Ends the cookie's session, if any. One write, no read. */
+/** Ends the cookie's session, if any, and drops its push subscriptions. One write, no read. */
 export async function logout(ctx: Ctx, raw: string | undefined): Promise<void> {
   if (raw === undefined) return;
-  await commit(ctx, [repo.revokeSessionByToken(ctx.db, await sha256Hex(raw), ctx.clock.now())]);
+  const hash = await sha256Hex(raw);
+  await commit(ctx, [
+    repo.dropPushByToken(ctx.db, hash),
+    repo.revokeSessionByToken(ctx.db, hash, ctx.clock.now()),
+  ]);
 }
 
 export async function logoutAll(ctx: Ctx, authed: AuthedBatch, meta: Meta): Promise<void> {
   const now = ctx.clock.now();
   await authed.write(
-    ...(repo.revokeAllSessions(ctx.db, authed.userId, now) as readonly [Stmt, Stmt]),
     event(ctx, authed.userId, "logout_all", meta),
+    ...(repo.revokeAllSessions(ctx.db, authed.userId, now) as readonly Stmt[]),
   );
 }
 
@@ -598,6 +642,7 @@ export async function revokeSession(ctx: Ctx, authed: AuthedBatch, sessionId: st
     await authed.write(
       abortUnless(ctx.db, repo.sessionOwned(authed.userId, sessionId)),
       repo.revokeOwnSession(ctx.db, authed.userId, sessionId, now),
+      repo.dropSessionPush(ctx.db, authed.userId, sessionId),
       event(ctx, authed.userId, "session_revoked", null, { session: sessionId }),
     );
   } catch (err) {
@@ -627,6 +672,8 @@ export async function changePassword(
     throw badRequest("New password must differ from the current one");
   const now = ctx.clock.now();
   const hashed = await hashPassword(body.new_password, ctx.cfg.pepper);
+  // This device carries on under a new session, and its push subscription with it; every other device's goes.
+  const sessionId = uuid7(now);
   // Revoke first, so the new session written by startSession stays live; its token carries the bumped version.
   const pair = await startSession(
     ctx,
@@ -639,10 +686,10 @@ export async function changePassword(
         .update(repo.tables.users)
         .set({ hashedPassword: hashed, passwordChangedAt: now, updatedAt: now })
         .where(repo.byUserId(u.id)),
-      ...repo.revokeAllSessions(ctx.db, u.id, now),
+      ...repo.revokeAllSessions(ctx.db, u.id, now, { from: authed.principal.sessionId, to: sessionId }),
       event(ctx, u.id, "password_changed", meta),
     ],
-    { recordLogin: false },
+    { recordLogin: false, sessionId },
   ).catch((err: unknown) => {
     throw repo.mapSessionGuard(err);
   });
@@ -1225,19 +1272,28 @@ export async function mfaVerify(
   let codeMailed = false;
   let trusted: string | undefined;
   if (u.totpEnabled) {
+    // The sign-in's challenge: five wrong codes (authenticator or recovery) end it, and it signs in once.
+    const ch = chs[0];
+    if (ch === undefined || ch.userId !== u.id || ch.usedAt !== null) throw unauthorized(CHALLENGE);
+    if (ch.attempts >= SETTINGS.emailCodeMaxAttempts) throw unauthorized(TOO_MANY_TOTP);
+    const live = abortUnless(ctx.db, repo.loginCodeLive(ch.id, SETTINGS.emailCodeMaxAttempts, now));
+    const close = repo.useLoginChallenge(ctx.db, ch.id, now);
     const step = await freshTotpStep(ctx, u, body.code);
     if (step !== null) {
       before = [
+        live,
         abortUnless(ctx.db, repo.totpStepFresh(u.id, step)),
         repo.setTotpStep(ctx.db, u.id, step, now),
+        close,
       ];
     } else {
       const r = await recovery();
       if (r === null) {
+        await commit(ctx, [repo.bumpLoginAttempts(ctx.db, ch.id)]);
         await recordFailure(ctx, "mfa", meta, { userId: u.id });
         throw unauthorized("Invalid code");
       }
-      before = r;
+      before = [live, ...r, close];
     }
   } else {
     const ch = chs[0];

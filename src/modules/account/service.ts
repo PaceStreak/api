@@ -43,6 +43,7 @@ import { verifyPassword } from "../../lib/crypto/pbkdf2.ts";
 import { forbidden, HttpError, notFound } from "../../lib/errors.ts";
 import { fold } from "../../lib/fold.ts";
 import type { Attachment } from "../../lib/mailer/index.ts";
+import { EXPORT_PHOTO_BYTES } from "../../lib/plan.ts";
 import { BUCKETS, calendarFeedCounter, perUser } from "../../lib/ratelimit.ts";
 import { addDays, localDate, pyWeekday, zone } from "../../lib/time.ts";
 import { uuid7 } from "../../lib/uuid7.ts";
@@ -58,6 +59,7 @@ import {
   type ExportRows,
   exportPacked,
   photoName,
+  photosLeftOut,
   README,
 } from "./export.ts";
 import {
@@ -185,17 +187,27 @@ export async function exportData(ctx: Ctx, authed: AuthedBatch, format: "json" |
   const [, ...rows] = await authed.read(...csvReads(ctx.db, u));
   const sheets = csvSheets(rows as unknown as Parameters<typeof csvSheets>[0]);
   const photos = rows[8] as Awaited<ReturnType<typeof repo.photos>>;
+  // Photos in date order while they fit the plan's byte budget (src/lib/plan.ts `EXPORT_PHOTO_BYTES`); the rest
+  // are not read at all. Python read every backed-up photo into the zip, which can be a gigabyte.
+  let room = EXPORT_PHOTO_BYTES[ctx.cfg.plan];
+  const wanted = photos.filter((p) => {
+    if (p.size > room) return false;
+    room -= p.size;
+    return true;
+  });
   const images: ZipInput[] = [];
   await Promise.all(
-    photos.map(async (p, i) => {
+    wanted.map(async (p, i) => {
       const obj = await ctx.env.PHOTOS.get(p.objectKey);
-      if (obj !== null) images[i] = { name: photoName(p), data: new Uint8Array(await obj.arrayBuffer()) };
+      if (obj !== null)
+        images[i] = { name: photoName(p), data: new Uint8Array(await obj.arrayBuffer()), store: true };
     }),
   );
+  const left = photos.length - wanted.length;
   const body = zipFiles([
     ...sheets,
     ...images.filter((x) => x !== undefined),
-    { name: "README.txt", data: README },
+    { name: "README.txt", data: left === 0 ? README : README + photosLeftOut(left, photos.length) },
   ]);
   return { body, contentType: "application/zip", filename: `pacestreak-${stamp}.zip` } satisfies FileOut;
 }

@@ -85,6 +85,13 @@
       "when": 1796059770358,
       "tag": "0011_game_summaries",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796141804295,
+      "tag": "0012_push_subscription_session",
+      "breakpoints": true
     }
   ]
 }

@@ -319,7 +319,7 @@ export const activePairs = (db: Db, pairIds: string[]) =>
     .from(buddyPairs)
     .where(and(inArray(buddyPairs.id, pairIds), eq(buddyPairs.status, "active")));
 
-/** Both sides' profiles; `live` = may hear about or be talked about (active, not leaving). */
+/** Both sides' profiles; `live` = may hear about or be talked about (active, not leaving, not suspended). */
 export const buddyProfiles = (db: Db, userIds: string[]) =>
   db
     .select({
@@ -327,7 +327,8 @@ export const buddyProfiles = (db: Db, userIds: string[]) =>
       handle: profiles.handle,
       timezone: profiles.timezone,
       weekStartsOn: profiles.weekStartsOn,
-      live: sql<number>`(${users.isActive} = 1 AND ${profiles.deletionScheduledAt} IS NULL)`.as("live"),
+      live: sql<number>`(${users.isActive} = 1 AND ${profiles.deletionScheduledAt} IS NULL
+        AND ${profiles.socialSuspendedAt} IS NULL)`.as("live"),
     })
     .from(profiles)
     .innerJoin(users, eq(users.id, profiles.userId))

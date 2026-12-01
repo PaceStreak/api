@@ -61,7 +61,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Pinned by digest like the actions above: a tag can be moved to other code. Dependabot doesn't read image
+      # names inside `run:`, so bump this by hand: the digest is the Docker-Content-Digest of the tag's manifest.
       - name: gitleaks (working tree)
         run: |
-          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 \
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
             dir /repo --redact --no-banner --exit-code 1

@@ -603,7 +603,9 @@ async function write(
   const stmts: Stmt[] = [...pre];
   if (rows.length > 0) {
     stmts.push(repo.bumpSeq(db, rows.length), ...repo.upsertWorkouts(db, rows, rows.length));
-    if (revived.length > 0) stmts.push(repo.deleteSetsOf(db, uid, revived));
+    // A session imported again after it was deleted is live: its trash entry would offer to restore it.
+    if (revived.length > 0)
+      stmts.push(repo.deleteSetsOf(db, uid, revived), repo.deleteTrash(db, uid, "workout", revived));
     stmts.push(...repo.insertSets(db, setRows));
   }
   stmts.push(...(opts.post?.(out) ?? []));

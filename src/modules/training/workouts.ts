@@ -321,12 +321,18 @@ function plan(ctx: Ctx, authed: AuthedBatch, l: Loaded, ops: readonly Op[], seqO
     if (cur === undefined) throw new Error("op id missing from the read");
     if (o.op === "delete") {
       const row = cur.row;
-      if (row === null || cur.foreign || row.clientUpdatedAt > o.at) {
+      // A delete ties with a put at the same instant and wins; but a delete the row already carries (an outbox
+      // retry after a lost response) changes nothing, so it writes nothing.
+      const stale =
+        row !== null &&
+        (row.clientUpdatedAt > o.at || (row.deletedAt !== null && row.clientUpdatedAt === o.at));
+      if (row === null || cur.foreign || stale) {
         out.results.push({ id: o.id, ok: true, applied: false });
         continue;
       }
       if (row.deletedAt === null) cur.newlyDeleted = true;
-      cur.row = { ...row, deletedAt: now, clientUpdatedAt: o.at, updatedAt: now };
+      // A later delete of a deleted row only moves the LWW clock; when it was deleted stays as it was.
+      cur.row = { ...row, deletedAt: row.deletedAt ?? now, clientUpdatedAt: o.at, updatedAt: now };
       cur.offset = ++out.applied;
       out.results.push({ id: o.id, ok: true, applied: true });
       continue;

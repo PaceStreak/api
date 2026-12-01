@@ -258,6 +258,10 @@ function planFor(def: Definition): Plan {
   return { def, length: at + def.devBytes, ts: slots.get(253) ?? null, wanted };
 }
 
+/** A planned field's value in the message whose data starts at `at`. */
+const readSlot = (view: DataView, at: number, slot: Slot | null | undefined, le: boolean) =>
+  slot ? readField(view, at + slot.at, slot.size, slot.base, le) : null;
+
 const scaled = (v: number | null, scale: number, offset = 0) => (v === null ? null : v / scale - offset);
 const fitTime = (v: number | null) => (v === null ? null : (v + FIT_EPOCH_S) * 1000);
 const semicircles = (v: number | null) => (v === null ? null : v * (180 / 2 ** 31));
@@ -417,15 +421,12 @@ export class FitReader {
   private data(plan: Plan, view: DataView, at: number, out: FitMessage[], compressedTs: number | null) {
     const s = this.state;
     const le = !plan.def.bigEndian;
-    const ts = plan.ts ? readField(view, at + plan.ts.at, plan.ts.size, plan.ts.base, le) : null;
+    const ts = readSlot(view, at, plan.ts, le);
     if (ts !== null) s.lastTimestamp = ts;
     const w = plan.wanted;
     if (w.length === 0) return;
     const timestamp = fitTime(ts ?? compressedTs);
-    const get = (k: number) => {
-      const slot = w[k];
-      return slot ? readField(view, at + slot.at, slot.size, slot.base, le) : null;
-    };
+    const get = (k: number) => readSlot(view, at, w[k], le);
     switch (plan.def.global) {
       case MESG.record:
         out.push({

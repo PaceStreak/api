@@ -2,10 +2,13 @@
  * Date and time edges over HTTP: sessions written from a client clock ahead of or behind the server, the 30-day
  * backdate and 10-minute future limits, the calendar feed's planned days, and the date the deletion notice names.
  */
+import { and, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
+import { notifications } from "../src/db/schema/index.ts";
 import { localDate, pyWeekday } from "../src/lib/time.ts";
 import { login } from "./fixtures/auth.ts";
 import { useFixedClock } from "./fixtures/clock.ts";
+import { testDb } from "./fixtures/db.ts";
 import { person, setProfile } from "./fixtures/game.ts";
 import { api, jsonOf } from "./fixtures/http.ts";
 import type { Json } from "./fixtures/training.ts";
@@ -134,5 +137,26 @@ describe("the calendar feed's planned training days", () => {
     expect(byday.split(",")).toContain(["MO", "TU", "WE", "TH", "FR", "SA", "SU"][pyWeekday(day)]);
     // Within the current week (Monday 2026-12-28 in Kiritimati, already 1 January there).
     expect(day >= "2026-12-28" && day <= "2027-01-03").toBe(true);
+  });
+});
+
+describe("the deletion notice names the day in the person's own zone", () => {
+  it.each([
+    // [zone, when the deletion is scheduled (UTC), the local day it runs out]
+    ["Pacific/Pago_Pago", Date.UTC(2026, 11, 1, 2), "30 December 2026"],
+    ["Pacific/Kiritimati", Date.UTC(2026, 11, 1, 12), "01 January 2027"],
+    ["Asia/Kathmandu", Date.UTC(2027, 0, 30, 18, 30), "02 March 2027"],
+    ["UTC", Date.UTC(2028, 0, 30, 12), "29 February 2028"],
+  ])("%s at %i: %s", async (tz, at, day) => {
+    useFixedClock(at);
+    const me = await person({ timezone: tz });
+    const token = (await login(me.email)).token;
+    const res = await api("/v1/me/delete", { token, json: { password: me.password } });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const [note] = await testDb()
+      .db.select({ body: notifications.body })
+      .from(notifications)
+      .where(and(eq(notifications.userId, me.userId), eq(notifications.kind, "deletion_scheduled")));
+    expect(note?.body).toBe(`Everything will be deleted on ${day}. Sign in before then to cancel.`);
   });
 });

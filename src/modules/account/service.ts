@@ -138,10 +138,10 @@ const MONTHS = [
   "December",
 ];
 
-/** strftime `%d %B %Y` in UTC. */
-function longDate(ms: number): string {
-  const d = new Date(ms);
-  return `${String(d.getUTCDate()).padStart(2, "0")} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+/** strftime `%d %B %Y` of the local date in `tz`. */
+function longDate(ms: number, tz: string): string {
+  const [y, m, d] = localDate(ms, tz).split("-");
+  return `${d} ${MONTHS[Number(m) - 1]} ${y}`;
 }
 
 export interface FileOut {
@@ -559,7 +559,10 @@ export async function importSlice(ctx: Ctx, jobId: string): Promise<void> {
 // ---- deletion -----------------------------------------------------------------------------------------------
 
 export async function scheduleDeletion(ctx: Ctx, authed: AuthedBatch, password: string, meta: Meta) {
-  const [, rows] = await authed.read(repo.account(ctx.db, authed.userId));
+  const [, rows, prof] = await authed.read(
+    repo.account(ctx.db, authed.userId),
+    repo.profileRow(ctx.db, authed.userId),
+  );
   const u = rows[0];
   if (u === undefined || !(await verifyPassword(u.hashedPassword, password, ctx.cfg.pepper)))
     throw forbidden("Incorrect password");
@@ -570,7 +573,8 @@ export async function scheduleDeletion(ctx: Ctx, authed: AuthedBatch, password: 
     kind: "deletion_scheduled",
     category: "security",
     title: "Your PaceStreak account is scheduled for deletion",
-    body: `Everything will be deleted on ${longDate(when)}. Sign in before then to cancel.`,
+    // The person's own calendar day: in UTC, someone at -11 was told a day later than the account goes.
+    body: `Everything will be deleted on ${longDate(when, zone(prof[0]?.timezone))}. Sign in before then to cancel.`,
     url: "/settings/data",
   });
   const results = await authed.write(

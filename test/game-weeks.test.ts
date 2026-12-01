@@ -1,8 +1,11 @@
 /**
  * Week verdicts that must survive the settings that move the week: the week start and the time zone.
  */
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
+import { userStats } from "../src/db/schema/index.ts";
 import { useFixedClock } from "./fixtures/clock.ts";
+import { testDb } from "./fixtures/db.ts";
 import { person } from "./fixtures/game.ts";
 import { api } from "./fixtures/http.ts";
 import { get, type Json, put } from "./fixtures/training.ts";
@@ -68,5 +71,32 @@ describe("week verdicts across settings that move the week", () => {
     });
     expect(back.status).toBe(200);
     expect((await get(me.token, "/v1/chains")).chains[0].current).toBe(3);
+  });
+
+  it("archiving the main chain moves the streak everyone else sees to the new main chain at once", async () => {
+    useFixedClock(NOW);
+    const me = await person();
+    await trainOn(me.token, [
+      "2026-10-13",
+      "2026-10-14",
+      "2026-10-15",
+      "2026-10-20",
+      "2026-10-21",
+      "2026-10-22",
+    ]);
+    const main = (await get(me.token, "/v1/chains")).chains[0];
+    const created = await api("/v1/chains", {
+      json: { name: "Lifting", disciplines: ["strength"], target: 2 },
+      token: me.token,
+    });
+    expect(created.status).toBe(201);
+    const stored = async () =>
+      (await testDb().db.select().from(userStats).where(eq(userStats.userId, me.userId)))[0]?.currentStreak;
+    expect(await stored()).toBe(2);
+    expect((await api(`/v1/chains/${main.id}`, { method: "DELETE", token: me.token })).status).toBe(204);
+    const chains = (await get(me.token, "/v1/chains")).chains;
+    expect(chains.map((c: Json) => [c.name, c.current])).toEqual([["Lifting", 0]]);
+    // Leaderboards, buddies and groups read the stored projection: it follows the new main chain now, not tomorrow.
+    expect(await stored()).toBe(0);
   });
 });

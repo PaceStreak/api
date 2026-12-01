@@ -5,15 +5,18 @@
  */
 import { and, eq, sql } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
-import { auditLog, pushSubscriptions } from "../src/db/schema/index.ts";
+import { auditLog, buddyPairs, profiles, pushSubscriptions, userStats } from "../src/db/schema/index.ts";
+import { buddyClock } from "../src/jobs/tasks/buddies.ts";
 import { b64urlEncode } from "../src/lib/b64url.ts";
 import { totpAt } from "../src/lib/crypto/totp.ts";
+import { uuid7 } from "../src/lib/uuid7.ts";
 import { signupAs } from "./fixtures/admin.ts";
 import { Client, loginToken, otpCode, PASSWORD, signup } from "./fixtures/auth.ts";
 import { testDb } from "./fixtures/db.ts";
 import { api, jsonOf } from "./fixtures/http.ts";
 import { person } from "./fixtures/profile.ts";
 import { logSession } from "./fixtures/training.ts";
+import { runFor } from "./jobs/helpers.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: response bodies are checked field by field.
 type Json = any;
@@ -222,5 +225,44 @@ describe("deactivated accounts", () => {
     }
     expect((await api(`/v1/people/${b.handle}`, { token: a.token })).status).toBe(404);
     expect((await api(`/v1/people/${b.handle}/follow`, { method: "POST", token: a.token })).status).toBe(404);
+  });
+});
+
+describe("buddy nudges", () => {
+  it("never talk about, or to, a buddy whose social features are suspended", async () => {
+    const a = await person();
+    const b = await person();
+    await api(`/v1/people/${b.handle}/follow`, { method: "POST", token: a.token });
+    const pair = await ok(await api("/v1/buddies", { token: a.token, json: { handle: b.handle } }));
+    await ok(await api(`/v1/buddies/${pair.id}/accept`, { method: "POST", token: b.token }));
+    await logSession(b.token);
+    const now = Date.now();
+    const short = { recentWeeks: ["kept" as const, "open" as const], thisWeekDays: 2, thisWeekTarget: 3 };
+    for (const userId of [a.userId, b.userId]) {
+      await db
+        .insert(userStats)
+        .values({
+          id: uuid7(now),
+          userId,
+          computedAt: now,
+          computedFor: new Date().toISOString().slice(0, 10),
+          seasonId: "2026-Q4",
+          createdAt: now,
+          updatedAt: now,
+          ...short,
+        })
+        .onConflictDoUpdate({ target: userStats.userId, set: short });
+    }
+    await db.update(buddyPairs).set({ status: "active" }).where(eq(buddyPairs.id, pair.id));
+    await db.update(profiles).set({ socialSuspendedAt: now }).where(eq(profiles.userId, b.userId));
+
+    const saved = { ...buddyClock };
+    buddyClock.hour = new Date().getUTCHours();
+    buddyClock.weekStart = () => new Date(Date.now() - 6 * 86_400_000).toISOString().slice(0, 10);
+    try {
+      expect(await runFor("buddies", [a.userId, b.userId])).toEqual([]);
+    } finally {
+      Object.assign(buddyClock, saved);
+    }
   });
 });

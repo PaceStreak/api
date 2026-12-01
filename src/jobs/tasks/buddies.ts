@@ -65,7 +65,7 @@ export const buddyNudges: SlicedJob = {
         const bp = profiles.get(buddy);
         const bs = stats.get(buddy);
         if (hp === undefined || bp === undefined || bs === undefined || bs.recentWeeks.length === 0) continue;
-        // Python nudged regardless; nobody inactive or leaving hears about, or is talked about to, a buddy.
+        // Python nudged regardless; nobody inactive, leaving or suspended hears about, or is talked about to, a buddy.
         if (hp.live !== 1 || bp.live !== 1) continue;
         if (localHour(now, hp.timezone) !== buddyClock.hour) continue;
         if (bs.recentWeeks.at(-1) !== "open") continue; // kept already, or paused: nothing to say

@@ -158,6 +158,29 @@ describe("queued workout file imports", () => {
     expect(retry.messages).toContainEqual({ type: "recompute", userId: user.userId, full: true });
   });
 
+  it("an inline import retried after its rebuild could not be queued queues it on the retry", async () => {
+    const { db } = testDb();
+    const user = await seedUser(db);
+    const small = activityCsv(3);
+    expect(small.length).toBeLessThan(INLINE_FILE_BYTES);
+    const flaky: RecordingQueue = {
+      ...recordingQueue(),
+      async sendBatch() {
+        throw new Error("queue unavailable");
+      },
+    };
+    const ctx = queuedCtx(flaky);
+    await expect(importFile(ctx, authedBatch(ctx.db, user), request("runs.csv", small))).rejects.toThrow(
+      "queue unavailable",
+    );
+    // The app retries the upload: every session is already there, and the rebuild must still be asked for.
+    const queue = recordingQueue();
+    const again = queuedCtx(queue);
+    const res = (await importFile(again, authedBatch(again.db, user), request("runs.csv", small))) as Json;
+    expect(res).toMatchObject({ imported: 0, duplicates: 3 });
+    expect(queue.messages).toContainEqual({ type: "recompute", userId: user.userId, full: true });
+  });
+
   it("a large Strong export creates its custom exercises once across slices", async () => {
     const { db } = testDb();
     const user = await seedUser(db);

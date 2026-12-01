@@ -520,15 +520,22 @@ async function write(
   tz: string,
   candidates: readonly Candidate[],
   pre: readonly Stmt[],
-  opts: { post?: (w: Written) => Stmt[]; rebuild?: boolean } = {},
+  opts: { post?: (w: Written) => Stmt[]; rebuild?: boolean; seenBefore?: boolean } = {},
 ): Promise<Written & { importedIds: Set<string> }> {
   const db = ctx.db;
   const uid = authed.userId;
   const now = ctx.clock.now();
   const out = { imported: 0, duplicates: 0, sets: 0, importedIds: new Set<string>() };
+  // Sessions of this very file already written (an upload retried after its rebuild could not be queued): the
+  // rebuild is asked for again, since nothing else would ever fold them into the streak. It is idempotent.
+  let seenBefore = opts.seenBefore ?? false;
+  const rebuildIfSeen = async () => {
+    if (seenBefore && opts.rebuild !== false) await enqueueRebuild(ctx, uid);
+  };
   if (candidates.length === 0) {
     const stmts = [...pre, ...(opts.post?.(out) ?? [])];
     if (stmts.length > 0) await authed.write(...(stmts as [Stmt, ...Stmt[]]));
+    await rebuildIfSeen();
     return out;
   }
   const times = candidates.map((c) => c.startedAt);
@@ -555,6 +562,7 @@ async function write(
     // Someone else's row under this id (only possible by a forged collision) is never touched.
     const foreign = existing.some((w) => w.id === c.id && w.userId !== uid);
     if (clash || foreign || (old !== undefined && old.deletedAt === null)) {
+      if (old !== undefined && old.deletedAt === null && old.source === "import") seenBefore = true;
       out.duplicates++;
       continue;
     }
@@ -620,6 +628,7 @@ async function write(
   stmts.push(...(opts.post?.(out) ?? []));
   if (stmts.length > 0) await authed.write(...(stmts as [Stmt, ...Stmt[]]));
   if (rows.length > 0 && opts.rebuild !== false) await enqueueRebuild(ctx, uid);
+  else await rebuildIfSeen();
   return out;
 }
 
@@ -696,6 +705,7 @@ async function importLifting(
   });
   const db = ctx.db;
   const candidates: Candidate[] = [];
+  let seenBefore = false;
   if (sessions.length > 0) {
     const times = sessions.map((x) => x.s.startedAt);
     const [, existing, window] = await authed.read(
@@ -711,6 +721,8 @@ async function importLifting(
     for (const x of sessions) {
       const old = byId.get(x.id);
       const clash = live.some((t) => t >= x.s.startedAt - WINDOW_MS && t <= x.s.startedAt + WINDOW_MS);
+      if (old !== undefined && old.userId === uid && old.deletedAt === null && old.source === "import")
+        seenBefore = true;
       if (clash || (old !== undefined && (old.deletedAt === null || old.userId !== uid))) continue;
       live.push(x.s.startedAt);
       fresh.push(x);
@@ -775,6 +787,7 @@ async function importLifting(
   const w = await write(ctx, authed, tz, candidates, pre, {
     post: (x) => extra.post(counts(x)),
     rebuild: extra.rebuild,
+    seenBefore,
   });
   return counts(w);
 }

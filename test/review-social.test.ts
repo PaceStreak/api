@@ -164,3 +164,31 @@ describe("habit import", () => {
     expect(list[0].recent.filter((r: Json) => r.amount > 0).map((r: Json) => r.date)).toEqual([y, t]);
   });
 });
+
+describe("meal entries", () => {
+  it("a recipe entry with a food id that isn't the caller's stores no reference to it", async () => {
+    const owner = await person();
+    const other = await person();
+    const theirs = await ok(await post(other.token, "/v1/nutrition/foods", { name: "Secret", kcal: 100 }));
+    const mine = await ok(await post(owner.token, "/v1/nutrition/foods", { name: "Oats", kcal: 150 }));
+    const recipe = await ok(
+      await post(owner.token, "/v1/nutrition/recipes", { name: "Bowl", items: [{ food_id: mine.id }] }),
+    );
+    const entry = (food_id: string) =>
+      call(owner.token, "PUT", `/v1/nutrition/entries/${crypto.randomUUID()}`, {
+        date: today(),
+        meal: "breakfast",
+        recipe_id: recipe.id,
+        food_id,
+      });
+    // Someone else's food: the entry is the recipe, and does not point at their food.
+    const a = await ok(await entry(theirs.id));
+    expect([a.name, a.food_id]).toEqual(["Bowl", null]);
+    // A food id that does not exist at all failed the foreign key: a 409 "saved twice at once".
+    const b = await ok(await entry(crypto.randomUUID()));
+    expect([b.name, b.food_id]).toEqual(["Bowl", null]);
+    // The caller's own food is kept, as before.
+    const c = await ok(await entry(mine.id));
+    expect(c.food_id).toBe(mine.id);
+  });
+});

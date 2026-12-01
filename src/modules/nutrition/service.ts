@@ -191,7 +191,9 @@ export async function putEntry(ctx: Ctx, authed: AuthedBatch, id: string, body: 
         userId: u,
         day: body.date,
         meal: body.meal,
-        foodId: body.food_id,
+        // Only the caller's own food: a recipe wins over `food_id` unchecked, and a foreign or unknown id stored here
+        // would point at someone else's food or fail the foreign key (answered as a misleading 409).
+        foodId: food[0]?.id ?? null,
         servings: body.servings,
         ...values,
         createdAt: now,

@@ -169,11 +169,12 @@ export async function joinGroup(ctx: Ctx, authed: AuthedBatch, code: string) {
   const uid = authed.userId;
   const key = code.trim().toLowerCase();
   const byCode = repo.groupIdByCode(key);
-  const [user, meRows, found, existing, count] = await authed.read(
+  const [user, meRows, found, existing, count, unblocked] = await authed.read(
     repoProfile(ctx, uid),
     repo.groupByCode(ctx.db, key),
     repo.membership(ctx.db, byCode, uid),
     repo.memberCount(ctx.db, byCode),
+    repo.ownerUnblocked(ctx.db, key, uid),
   );
   const me = requireSocial(ctx, user, meRows[0]);
   const group = found[0];
@@ -181,7 +182,7 @@ export async function joinGroup(ctx: Ctx, authed: AuthedBatch, code: string) {
   if (existing.length > 0) return { id: group.id };
   if ((count[0]?.n ?? 0) >= MAX_MEMBERS) throw conflict("That group is full");
   const now = ctx.clock.now();
-  const [, note] = await limitedWrite(ctx, authed, BUCKETS.groupJoin, uid, [
+  const stmts: Stmt[] = [
     repo.insertMember(ctx.db, {
       id: uuid7(now),
       groupId: group.id,
@@ -189,18 +190,23 @@ export async function joinGroup(ctx: Ctx, authed: AuthedBatch, code: string) {
       createdAt: now,
       updatedAt: now,
     }),
-    notify(ctx, {
-      userId: group.ownerId,
-      kind: "group_join",
-      category: "groups",
-      title: `${displayName(me)} joined ${group.name}`,
-      url: `/groups/${group.id}`,
-      actorId: uid,
-      data: { group_id: group.id },
-      dedupeKey: `group_join:${group.id}:${uid}`,
-    }),
-  ]);
-  dispatchNotified(ctx, note as NotifyResult);
+  ];
+  // A block either way with the owner: the code still works, but the owner hears nothing from this person.
+  if (unblocked[0]?.ok)
+    stmts.push(
+      notify(ctx, {
+        userId: group.ownerId,
+        kind: "group_join",
+        category: "groups",
+        title: `${displayName(me)} joined ${group.name}`,
+        url: `/groups/${group.id}`,
+        actorId: uid,
+        data: { group_id: group.id },
+        dedupeKey: `group_join:${group.id}:${uid}`,
+      }),
+    );
+  const [, note] = await limitedWrite(ctx, authed, BUCKETS.groupJoin, uid, stmts);
+  if (note !== undefined) dispatchNotified(ctx, note as NotifyResult);
   return { id: group.id };
 }
 
@@ -798,17 +804,20 @@ function visibleChallenge(
 /** GET /challenges/{id}: the challenge and its leaderboard, one round trip. */
 export async function getChallenge(ctx: Ctx, authed: AuthedBatch, challengeId: string) {
   const uid = authed.userId;
-  const [, rows, part, member, meRows, board, active, copies, logged] = await authed.read(
+  const [, rows, part, member, meRows, hidden, board, active, copies, logged] = await authed.read(
     repo.challengeById(ctx.db, challengeId),
     repo.participant(ctx.db, challengeId, uid),
     repo.challengeGroupMember(ctx.db, challengeId, uid),
     repoProfile(ctx, uid),
+    repo.hiddenParticipants(ctx.db, challengeId, uid, utcYear(ctx)),
     ...scoreReads(ctx, challengeId),
   );
   const c = visibleChallenge(rows, part, member);
   const today = todayIn(ctx, meRows[0]);
   const ranked = scores(ctx, c, today, { board, active, copies, logged });
   const total = daysBetween(c.startsOn, c.endsOn) + 1;
+  // Ranked over everyone taking part; a blocked or no longer social participant's row is left out, like in a group.
+  const unseen = new Set(hidden.map((h) => h.user_id));
   return {
     ...challengeOut(
       c,
@@ -817,7 +826,7 @@ export async function getChallenge(ctx: Ctx, authed: AuthedBatch, challengeId: s
       c.creatorId === uid,
       ranked.length,
     ),
-    leaderboard: ranked,
+    leaderboard: ranked.filter((r) => !unseen.has(r.id)),
     days_total: total,
     days_elapsed: Math.max(0, Math.min(daysBetween(c.startsOn, today) + 1, total)),
   };

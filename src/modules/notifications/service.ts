@@ -14,7 +14,7 @@ import { chunk, dispatchDeliver } from "../../jobs/dispatch.ts";
 import { hex } from "../../lib/b64url.ts";
 import { timingSafeEqualStr } from "../../lib/crypto/consttime.ts";
 import { hmacSha256 } from "../../lib/crypto/hmac.ts";
-import { badRequest, conflict, HttpError, notFound } from "../../lib/errors.ts";
+import { badRequest, conflict, HttpError, isConstraintError, notFound } from "../../lib/errors.ts";
 import { type Attachment, attachmentBytes, mailerFor } from "../../lib/mailer/index.ts";
 import { subrequestBudget } from "../../lib/plan.ts";
 import { isSafePushEndpoint } from "../../lib/push/guard.ts";
@@ -24,7 +24,12 @@ import { BUCKETS, perUser } from "../../lib/ratelimit.ts";
 import { localDate, localHour, pyWeekday, zone } from "../../lib/time.ts";
 import { uuid7 } from "../../lib/uuid7.ts";
 import * as repo from "./repo.ts";
-import type { EmailUnsubscribeInput, PreferencesInput } from "./schemas.ts";
+import {
+  type EmailUnsubscribeInput,
+  encodeInboxCursor,
+  type InboxCursor,
+  type PreferencesInput,
+} from "./schemas.ts";
 
 // ---- categories -------------------------------------------------------------------------------------------
 
@@ -238,10 +243,15 @@ function detailOf(data: Record<string, unknown> | null | undefined): string | nu
   return typeof d === "string" && d !== "" ? d : null;
 }
 
-export async function list(ctx: Ctx, authed: AuthedBatch, q: { before?: number | undefined; limit: number }) {
+export async function list(
+  ctx: Ctx,
+  authed: AuthedBatch,
+  q: { before?: InboxCursor | undefined; limit: number },
+) {
   const [, rows] = await authed.read(repo.inbox(ctx.db, authed.userId, q.before ?? null, q.limit));
   const more = rows.length > q.limit;
   const page = rows.slice(0, q.limit);
+  const last = page[page.length - 1];
   return {
     items: page.map((n) => ({
       id: n.id,
@@ -257,7 +267,7 @@ export async function list(ctx: Ctx, authed: AuthedBatch, q: { before?: number |
           ? null
           : { handle: n.handle, display_name: n.displayName, avatar_hue: n.avatarHue },
     })),
-    next: more ? toWire(page[page.length - 1]?.createdAt ?? null) : null,
+    next: more && last !== undefined ? encodeInboxCursor({ at: last.createdAt, id: last.id }) : null,
   };
 }
 
@@ -416,7 +426,12 @@ export async function emailUnsubscribe(ctx: Ctx, body: EmailUnsubscribeInput) {
   if (meta === undefined || meta.locked) throw badRequest("Invalid link");
   const userId = body.u.toLowerCase();
   if (!(await verifyUnsubscribe(ctx, userId, body.c, body.s))) throw badRequest("Invalid link");
-  await writeBatch(ctx, [repo.emailOff(ctx.db, userId, body.c, ctx.clock.now())]);
+  try {
+    await writeBatch(ctx, [repo.emailOff(ctx.db, userId, body.c, ctx.clock.now())]);
+  } catch (err) {
+    // The account was deleted since the mail went out: it gets no more email of any kind, so the link is done.
+    if (!isConstraintError(err)) throw err;
+  }
   return { detail: `Done - no more '${meta.label}' emails.` };
 }
 
@@ -542,8 +557,10 @@ async function deliverPart(ctx: Ctx, ids: string[]): Promise<string[]> {
       const channels = channelsFor(note.channels, note.category, ctx.cfg.emailEnabled);
       const profile: QuietProfile | null = note.timezone === null ? null : note;
       const quietDay = isQuietDay(profile, note.category, now);
+      // A deactivated account hears nothing: its devices stay subscribed, but nobody is signed in to it.
       if (
         channels.push &&
+        note.isActive &&
         signer !== null &&
         (note.category === "security" || !inQuietHours(profile, now)) &&
         !quietDay

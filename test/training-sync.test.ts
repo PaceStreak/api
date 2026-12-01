@@ -9,13 +9,13 @@ import { at, get, type Json, logSession, put, upload, workout } from "./fixtures
 
 const uuid = () => crypto.randomUUID();
 
-function gpx(startMs: number): string {
+function gpx(startMs: number, name = ""): string {
   const points: string[] = [];
   for (let i = 0; i <= 30; i++) {
     const t = new Date(startMs + i * 30_000).toISOString();
     points.push(`<trkpt lat="${51.5 + i * 0.001}" lon="-0.1"><time>${t}</time></trkpt>`);
   }
-  return `<?xml version="1.0"?><gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk><type>running</type><trkseg>${points.join("")}</trkseg></trk></gpx>`;
+  return `<?xml version="1.0"?><gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk>${name ? `<name>${name}</name>` : ""}<type>running</type><trkseg>${points.join("")}</trkseg></trk></gpx>`;
 }
 
 describe("the workouts change feed", () => {
@@ -105,5 +105,39 @@ describe("the workouts change feed", () => {
     expect(again.imported).toBe(1);
     expect((await get(me.token, "/v1/workouts")).map((w: Json) => w.id)).toEqual([session.id]);
     expect(await get(me.token, "/v1/trash")).toEqual([]);
+  });
+
+  it("imported titles, notes and exercise names stay ones the app can save back", async () => {
+    const me = await person();
+    // An emoji straddling the 80-unit cut: half a surrogate pair used to be stored, read back as three U+FFFD,
+    // and the title came out 82 long, which PUT /v1/workouts/{id} refuses, so the session could not be edited.
+    const title = `${"a".repeat(79)}🏃 morning`;
+    const up = await upload(me.token, "/v1/workouts/import", {
+      name: "run.gpx",
+      data: gpx(Date.now() - 2 * 86_400_000, title),
+    });
+    expect(up.status).toBe(200);
+    const strong = [
+      "Date;Workout Name;Duration;Exercise Name;Set Order;Weight;Reps;Distance;Seconds;Notes;Workout Notes;RPE",
+      `2026-11-20 18:00:00;Push;1h;${"b".repeat(59)}💪 press;1;60;5;0;0;;${"n".repeat(1500)};`,
+    ].join("\n");
+    const lifted = await upload(me.token, "/v1/workouts/import", { name: "strong.csv", data: `${strong}\n` });
+    expect(lifted.status, await lifted.clone().text()).toBe(200);
+
+    const sessions: Json[] = await get(me.token, "/v1/workouts");
+    expect(sessions).toHaveLength(2);
+    const run = sessions.find((w: Json) => w.discipline === "run");
+    expect(run.title).toBe("a".repeat(79));
+    const lift = sessions.find((w: Json) => w.discipline === "strength");
+    expect(lift.notes.length).toBeLessThanOrEqual(1000);
+    const customs: Json[] = await get(me.token, "/v1/exercises/custom");
+    expect(customs.map((c: Json) => c.name)).toEqual(["b".repeat(59)]);
+    for (const w of sessions) {
+      expect(w.title ?? "").not.toContain("\uFFFD");
+      // Saving the session back unchanged, as the app does after any edit, is accepted.
+      const { id, seq: _seq, source: _source, local_date: _d, deleted_at: _del, ...body } = w;
+      const res = await put(me.token, id, { ...body, client_updated_at: at(60_000) });
+      expect(res.status, await res.clone().text()).toBe(200);
+    }
   });
 });

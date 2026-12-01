@@ -7,7 +7,7 @@ import type { CatalogExercise } from "../../catalog/exercises.ts";
 import { FormatError } from "../../heavy/bytes.ts";
 import { parseCsvText } from "../../heavy/csv.ts";
 import { pyRound } from "../../lib/format.ts";
-import { isoInstant, when as whenIso } from "./importers.ts";
+import { clip, isoInstant, when as whenIso } from "./importers.ts";
 
 export const LB = 0.45359237;
 const MAX_ROWS = 100_000;
@@ -291,8 +291,9 @@ export function parseLifting(data: Uint8Array, tz: string, unit = "kg"): Lifting
       s = {
         startedAt: started.ms,
         offsetMin: started.offsetMin,
-        title: (title ?? "").trim().slice(0, 80) || null,
-        notes: (notes ?? "").trim().slice(0, 2000) || null,
+        title: clip((title ?? "").trim(), 80) || null,
+        // The workout schema's limit: longer notes made the imported session one the app could not save back.
+        notes: clip((notes ?? "").trim(), 1000) || null,
         durationSec: dur && dur <= 48 * 3600 ? dur : null,
         sets: [],
       };

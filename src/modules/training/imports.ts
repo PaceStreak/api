@@ -32,6 +32,7 @@ import { enqueueRebuild } from "../game/service.ts";
 import { dispatchNotified, notify } from "../notifications/service.ts";
 import {
   check,
+  clip,
   ImportFormatError,
   MAX_BYTES,
   MAX_SESSIONS,
@@ -687,15 +688,15 @@ async function importLifting(
   const exerciseId = (name: string) => {
     const known = resolved.get(name);
     if (known !== undefined) return known;
-    let found = matchExercise(name, EXERCISES) ?? byName.get(name.trim().toLowerCase().slice(0, 60)) ?? null;
+    let found = matchExercise(name, EXERCISES) ?? byName.get(clip(name.trim().toLowerCase(), 60)) ?? null;
     if (found === null) {
       if (customs.length + created.length >= MAX_CUSTOMS)
         throw conflict(`This file has more new exercises than your custom-exercise limit (${MAX_CUSTOMS}).`);
       const [pattern, equipment, primary] = guessPattern(name);
       const id = uuid7(now);
-      created.push({ id, name: name.trim().slice(0, 60), pattern, equipment, primary });
+      created.push({ id, name: clip(name.trim(), 60), pattern, equipment, primary });
       found = `${CUSTOM_PREFIX}${id}`;
-      byName.set(name.trim().toLowerCase().slice(0, 60), found);
+      byName.set(clip(name.trim().toLowerCase(), 60), found);
     }
     resolved.set(name, found);
     return found;

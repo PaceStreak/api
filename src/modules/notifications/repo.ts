@@ -174,6 +174,7 @@ export interface SubscriptionValues {
   p256dh: string;
   auth: string;
   userAgent: string;
+  sessionId: string;
 }
 
 /** The endpoint is the browser's identity: re-subscribing moves it to this account (a shared device). */

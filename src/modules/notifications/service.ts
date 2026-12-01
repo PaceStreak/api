@@ -380,7 +380,13 @@ export async function subscribe(
     repo.upsertSubscription(
       ctx.db,
       body.endpoint,
-      { userId: authed.userId, p256dh, auth, userAgent: (userAgent ?? "").slice(0, 400) },
+      {
+        userId: authed.userId,
+        p256dh,
+        auth,
+        userAgent: (userAgent ?? "").slice(0, 400),
+        sessionId: authed.principal.sessionId,
+      },
       uuid7(now),
       now,
     ),

@@ -254,10 +254,10 @@ async function startSession(
   meta: Meta,
   history: History | undefined,
   before: Stmt[] = [],
-  opts: { recordLogin?: boolean; codeMailed?: boolean } = {},
+  opts: { recordLogin?: boolean; codeMailed?: boolean; sessionId?: string } = {},
 ): Promise<TokenPair> {
   const now = ctx.clock.now();
-  const sessionId = uuid7(now);
+  const sessionId = opts.sessionId ?? uuid7(now);
   const refresh = newRefreshToken();
   const stmts: Stmt[] = [
     ...before,
@@ -559,17 +559,21 @@ export async function refresh(ctx: Ctx, raw: string | undefined): Promise<TokenP
   throw unauthorized("Invalid refresh token");
 }
 
-/** Ends the cookie's session, if any. One write, no read. */
+/** Ends the cookie's session, if any, and drops its push subscriptions. One write, no read. */
 export async function logout(ctx: Ctx, raw: string | undefined): Promise<void> {
   if (raw === undefined) return;
-  await commit(ctx, [repo.revokeSessionByToken(ctx.db, await sha256Hex(raw), ctx.clock.now())]);
+  const hash = await sha256Hex(raw);
+  await commit(ctx, [
+    repo.dropPushByToken(ctx.db, hash),
+    repo.revokeSessionByToken(ctx.db, hash, ctx.clock.now()),
+  ]);
 }
 
 export async function logoutAll(ctx: Ctx, authed: AuthedBatch, meta: Meta): Promise<void> {
   const now = ctx.clock.now();
   await authed.write(
-    ...(repo.revokeAllSessions(ctx.db, authed.userId, now) as readonly [Stmt, Stmt]),
     event(ctx, authed.userId, "logout_all", meta),
+    ...(repo.revokeAllSessions(ctx.db, authed.userId, now) as readonly Stmt[]),
   );
 }
 
@@ -598,6 +602,7 @@ export async function revokeSession(ctx: Ctx, authed: AuthedBatch, sessionId: st
     await authed.write(
       abortUnless(ctx.db, repo.sessionOwned(authed.userId, sessionId)),
       repo.revokeOwnSession(ctx.db, authed.userId, sessionId, now),
+      repo.dropSessionPush(ctx.db, authed.userId, sessionId),
       event(ctx, authed.userId, "session_revoked", null, { session: sessionId }),
     );
   } catch (err) {
@@ -627,6 +632,8 @@ export async function changePassword(
     throw badRequest("New password must differ from the current one");
   const now = ctx.clock.now();
   const hashed = await hashPassword(body.new_password, ctx.cfg.pepper);
+  // This device carries on under a new session, and its push subscription with it; every other device's goes.
+  const sessionId = uuid7(now);
   // Revoke first, so the new session written by startSession stays live; its token carries the bumped version.
   const pair = await startSession(
     ctx,
@@ -639,10 +646,10 @@ export async function changePassword(
         .update(repo.tables.users)
         .set({ hashedPassword: hashed, passwordChangedAt: now, updatedAt: now })
         .where(repo.byUserId(u.id)),
-      ...repo.revokeAllSessions(ctx.db, u.id, now),
+      ...repo.revokeAllSessions(ctx.db, u.id, now, { from: authed.principal.sessionId, to: sessionId }),
       event(ctx, u.id, "password_changed", meta),
     ],
-    { recordLogin: false },
+    { recordLogin: false, sessionId },
   ).catch((err: unknown) => {
     throw repo.mapSessionGuard(err);
   });

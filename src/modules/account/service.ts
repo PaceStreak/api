@@ -112,6 +112,13 @@ export const LABELS: Readonly<Record<string, string>> = {
   terms_accepted: "Terms accepted",
   passkey_added: "Passkey added",
   passkey_removed: "Passkey removed",
+  email_2fa_enabled: "Email codes at sign-in turned on",
+  email_2fa_disabled: "Email codes at sign-in turned off",
+  trusted_device_revoked: "A trusted device was removed",
+  trusted_devices_revoked: "All trusted devices removed",
+  calendar_feed_created: "Calendar feed created",
+  calendar_feed_rotated: "Calendar feed link replaced",
+  calendar_feed_revoked: "Calendar feed turned off",
 };
 
 const MONTHS = [

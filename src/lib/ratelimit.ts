@@ -25,9 +25,47 @@ export const IP_LIMITS = {
 } as const satisfies Partial<Record<keyof Env, number>>;
 export type IpLimitBinding = keyof typeof IP_LIMITS;
 
+const HEXTET = /^[0-9a-f]{1,4}$/i;
+
+/**
+ * The subject a per-IP limit counts. An IPv6 host is normally given a whole /64, so it can rotate through 2^64
+ * addresses and never meet a limit keyed on the full address: IPv6 is counted per /64 (`2001:db8:a:b::/64`).
+ * IPv4 and IPv4-mapped IPv6 count the IPv4 address; anything that does not parse is counted as given.
+ */
+export function ipSubject(ip: string): string {
+  if (!ip.includes(":")) return ip;
+  const addr = ip.replace(/^\[|\]$/g, "").split("%")[0] ?? "";
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(addr);
+  if (mapped?.[1] !== undefined) return mapped[1];
+  const halves = addr.split("::");
+  if (halves.length > 2) return ip;
+  const groups = (part: string | undefined): string[] | null => {
+    if (part === undefined || part === "") return [];
+    const out: string[] = [];
+    for (const g of part.split(":")) {
+      // An embedded IPv4 tail (`::ffff:1.2.3.4`, `64:ff9b::1.2.3.4`) fills the last two groups.
+      if (g.includes(".")) out.push("0", "0");
+      else if (HEXTET.test(g)) out.push(g);
+      else return null;
+    }
+    return out;
+  };
+  const head = groups(halves[0]);
+  const tail = groups(halves[1]);
+  if (head === null || tail === null) return ip;
+  const fill = 8 - head.length - tail.length;
+  if (halves.length === 1 ? fill !== 0 : fill < 1) return ip;
+  const full = [...head, ...Array<string>(halves.length === 1 ? 0 : fill).fill("0"), ...tail];
+  return `${full
+    .slice(0, 4)
+    .map((g) => Number.parseInt(g, 16).toString(16))
+    .join(":")}::/64`;
+}
+
 /**
  * Per-IP per-minute limit for one route. `route` names the endpoint (slowapi keys per route function), so two
- * routes sharing a binding still get separate counters. A request with no client IP shares the `unknown` key.
+ * routes sharing a binding still get separate counters. IPv6 callers are counted per /64 (`ipSubject`). A request
+ * with no client IP shares the `unknown` key.
  * Skipped when development sets `IP_LIMITS_OFF=1`, so the app's end-to-end suite can make an account per test;
  * the config gate refuses that flag in every other environment.
  */
@@ -35,8 +73,10 @@ export function ipRateLimit(binding: IpLimitBinding, route: string): MiddlewareH
   return async (c, next) => {
     const cfg = loadConfig(c.env);
     if (cfg.ok && cfg.config.ipLimitsOff) return next();
-    const ip = clientIp(c.req) ?? "unknown";
-    const { success } = await c.env[binding].limit({ key: `${route}:${ip}` });
+    const ip = clientIp(c.req);
+    const { success } = await c.env[binding].limit({
+      key: `${route}:${ip === null ? "unknown" : ipSubject(ip)}`,
+    });
     if (!success) throw ipRateLimited(IP_LIMITS[binding]);
     await next();
   };
@@ -113,6 +153,10 @@ export const BUCKETS = {
   // per account. Over either, the route answers exactly as usual and sends nothing (src/modules/auth/service.ts).
   codeMailRecipient: { bucket: "code-mail-to", limit: 5, windowSec: 3600 },
   codeMailAccount: { bucket: "code-mail-account", limit: 10, windowSec: 86400 },
+  // Every password change mails a security notice from the codes' share of the daily budget, and a change hands
+  // back fresh tokens, so without a cap one account could loop it and leave no mail for anyone's sign-in code.
+  // Wrong current passwords count too, which also bounds guessing with a stolen access token.
+  passwordChange: { bucket: "password-change", limit: 10, windowSec: 86400 },
 } as const satisfies Record<string, Bucket>;
 
 export interface CounterPlan<S> {

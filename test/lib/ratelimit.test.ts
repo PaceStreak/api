@@ -126,4 +126,28 @@ describe("ipRateLimit (Rate Limiting binding)", () => {
     expect((await call("5.6.7.8")).status).toBe(200);
     expect(keys[0]).toBe("login:1.2.3.4");
   });
+
+  it("counts an IPv6 /64 as one client, so rotating addresses inside it does not reset the limit", async () => {
+    const { binding, keys } = fakeBinding(10);
+    const app = createApp((a) => {
+      a.post("/v1/auth/2fa/verify", ipRateLimit("RL_MFA", "2fa-verify"), (c) => c.json({ ok: true }));
+    });
+    const call = (ip: string) =>
+      app.fetch(
+        new Request("http://x/v1/auth/2fa/verify", { method: "POST", headers: { "CF-Connecting-IP": ip } }),
+        { ...env, RL_MFA: binding },
+        { waitUntil: () => {}, passThroughOnException: () => {}, props: {} } as unknown as ExecutionContext,
+      );
+    // One host's /64 holds 2^64 addresses; each request here comes from a different one.
+    for (let i = 0; i < 10; i++)
+      expect((await call(`2001:db8:a:b::${(i + 1).toString(16)}`)).status).toBe(200);
+    expect((await call("2001:db8:a:b:ffff:1:2:3")).status).toBe(429);
+    expect((await call("2001:0DB8:000A:000B:0:0:0:abcd")).status).toBe(429);
+    // Another /64 is another client.
+    expect((await call("2001:db8:a:c::1")).status).toBe(200);
+    expect(keys.at(-1)).toBe("2fa-verify:2001:db8:a:c::/64");
+    // IPv4, IPv4-mapped IPv6 and unparseable values keep their own keys.
+    expect((await call("::ffff:192.0.2.1")).status).toBe(200);
+    expect(keys.at(-1)).toBe("2fa-verify:192.0.2.1");
+  });
 });

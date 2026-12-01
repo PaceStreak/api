@@ -615,7 +615,10 @@ export async function changePassword(
   body: { current_password: string; new_password: string },
   meta: Meta,
 ): Promise<TokenPair> {
-  const [, rows] = await authed.read(repo.userById(ctx.db, authed.userId));
+  // The counter rides in the read, so an account over its daily cap is refused before any hashing.
+  const limit = perUser(ctx.db, BUCKETS.passwordChange, authed.userId, ctx.clock.now());
+  const [, counter, rows] = await authed.read(limit.counter, repo.userById(ctx.db, authed.userId));
+  limit.check(counter);
   const u = rows[0];
   if (u === undefined || !(await verifyPassword(u.hashedPassword, body.current_password, ctx.cfg.pepper))) {
     throw unauthorized("Current password is incorrect");
@@ -1355,10 +1358,18 @@ export async function revokeTrustedDevice(
   id: string,
   cookie: string | undefined,
 ): Promise<boolean> {
-  const [gone] = await authed.write(
-    repo.deleteTrustedDevice(ctx.db, authed.userId, id),
-    event(ctx, authed.userId, "trusted_device_revoked", null, { device: id }),
-  );
+  // Guarded, so an id that is not one of the caller's devices logs no revocation.
+  let gone: { id: string; tokenHash: string }[];
+  try {
+    [, gone] = await authed.write(
+      abortUnless(ctx.db, repo.trustedDeviceOwned(authed.userId, id)),
+      repo.deleteTrustedDevice(ctx.db, authed.userId, id),
+      event(ctx, authed.userId, "trusted_device_revoked", null, { device: id }),
+    );
+  } catch (err) {
+    if (isCondAbort(err)) throw new HttpError(404, "Device not found");
+    throw err;
+  }
   const row = gone[0];
   if (row === undefined) throw new HttpError(404, "Device not found");
   return cookie !== undefined && timingSafeEqualStr(row.tokenHash, await trustedHash(ctx, cookie));

@@ -164,7 +164,11 @@ export function computeChain(
     return n;
   };
 
-  const repairedWeeks = new Set(opts.repaired ?? []);
+  // A repair names the week it saved by that week's first day. After a change of week start those days sit in weeks
+  // that start elsewhere: the repair covers the one holding most of them (its middle day), so a setting cannot undo
+  // it. Unchanged, that is the week itself.
+  const repairedWeeks = new Set<string>();
+  for (const w of opts.repaired ?? []) repairedWeeks.add(weekStart(addDays(w, 3), weekStartsOn));
   const currentWeek = weekStart(today, weekStartsOn);
 
   const pausedPerWeek = new Map<string, number>();

@@ -301,3 +301,33 @@ describe("a traveller's history survives export and import", () => {
     expect(row).toMatchObject({ localDate: "2026-10-27", localHour: 1 });
   });
 });
+
+describe("a training plan keeps its weeks when the week start changes", () => {
+  it.each([1, 2, 3, 4, 5, 6])("started on Monday weeks, then week_starts_on %i mid-week", async (wso) => {
+    // Monday 2026-12-28 (ISO week 53): a plan with a session every day starts this week.
+    useFixedClock(Date.UTC(2026, 11, 28, 9));
+    const me = await person();
+    const day = (d: number) => ({ day: d, discipline: "run", title: `Day ${d}` });
+    const created = await api("/v1/plans", {
+      json: {
+        plan: { name: "Daily", weeks: [[0, 1, 2, 3, 4, 5, 6].map(day), [0, 1, 2, 3, 4, 5, 6].map(day)] },
+      },
+      token: me.token,
+    });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const plan = await jsonOf<Json>(created);
+    const started = await api(`/v1/plans/${plan.id}/start`, { json: { when: "this" }, token: me.token });
+    expect(started.status, await started.clone().text()).toBe(200);
+    expect((await jsonOf<Json>(started)).started_on).toBe("2026-12-28");
+    await setProfile(me.userId, { weekStartsOn: wso });
+    // Every day of the plan's first week, New Year's Day included, shows that day's session as today's.
+    for (let i = 0; i < 7; i++) {
+      const today = addDays("2026-12-28", i);
+      useFixedClock(Date.parse(`${today}T09:00:00Z`));
+      const token = (await login(me.email)).token;
+      const view = await jsonOf<Json>(await api(`/v1/plans/${plan.id}`, { token }));
+      expect([today, view.current_week]).toEqual([today, 0]);
+      expect(view.today.map((s: Json) => s.title)).toEqual([`Day ${i}`]);
+    }
+  });
+});

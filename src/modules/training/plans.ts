@@ -69,9 +69,14 @@ export function matchWeek(
 
 const floorDiv = (a: number, b: number) => Math.floor(a / b);
 
-export function planPosition(plan: Pick<PlanRow, "startedOn">, today: string, wso: number): number | null {
+/**
+ * The plan week holding `today`. A plan's weeks run seven days at a time from the day it started (that week's
+ * first day when it started), so they are counted from there, not from today's week start: after a change of week
+ * start the two differ, and the plan would lose its current week for the rest of the week.
+ */
+export function planPosition(plan: Pick<PlanRow, "startedOn">, today: string, _wso: number): number | null {
   if (plan.startedOn === null) return null;
-  return floorDiv(daysBetween(plan.startedOn, weekStart(today, wso)), 7);
+  return floorDiv(daysBetween(plan.startedOn, today), 7);
 }
 
 function cycleStart(plan: PlanRow, index: number | null): string {

@@ -13,8 +13,20 @@
  *
  * Resumable: `reader.state` is plain JSON (the open element stack, the track being built and the
  * bytes of an unfinished token), so a slice may end at any byte offset.
+ *
+ * `parseGpx` decodes a whole file once and tokenises the text (`pushText`): decoding each tag on its own was most
+ * of an import's CPU. A file that is not valid UTF-8 as a whole goes through the byte reader, which decodes only
+ * the tags and the text it keeps, and so answers exactly as before (bad bytes in a `<desc>` are never read). Both
+ * paths share the element logic below and give the same tracks for the same bytes.
  */
-import { binaryToBytes, bytesToBinary, concatBytes, decodeUtf8, FormatError } from "./bytes.ts";
+import {
+  binaryToBytes,
+  bytesToBinary,
+  concatBytes,
+  decodeUtf8,
+  FormatError,
+  tryDecodeUtf8,
+} from "./bytes.ts";
 
 export const GPX_UNREADABLE = "That GPX file could not be read.";
 export const GPX_NOT_GPX = "That isn't a GPX file.";
@@ -85,25 +97,54 @@ function decodeEntities(text: string): string {
   });
 }
 
+const BARE_AMPERSAND = /&(?![^;&\s]{0,32};)/;
+
 function checkAmpersands(decodedFrom: string): void {
   // A bare `&` without a terminating `;` is malformed too.
-  if (/&(?![^;&\s]{0,32};)/.test(decodedFrom)) throw unreadable();
+  if (decodedFrom.includes("&") && BARE_AMPERSAND.test(decodedFrom)) throw unreadable();
 }
 
+const NO_ATTRS: ReadonlyMap<string, string> = new Map();
+
+/** True for a name of ASCII letters, digits, `:`, `_`, `-` and `.` only: a whole tag body without attributes. */
+function plainName(text: string): boolean {
+  if (text.length === 0) return false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    const ok =
+      (c >= 0x61 && c <= 0x7a) ||
+      (c >= 0x41 && c <= 0x5a) ||
+      (c >= 0x30 && c <= 0x3a) ||
+      c === 0x5f ||
+      c === 0x2d ||
+      c === 0x2e;
+    if (!ok) return false;
+  }
+  return true;
+}
+
+const TAG_NAME = /^([^\s/>=]+)/;
+const ATTRIBUTE = /\s+([^\s=]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
+/** Only whitespace from `lastIndex` to the end. */
+const BLANK_TO_END = /\s*$/y;
+
 /** Parses `<name attr="v" ...>` contents (without the angle brackets). */
-function parseTag(body: string): { name: string; attrs: Map<string, string>; selfClosing: boolean } {
+function parseTag(body: string): { name: string; attrs: ReadonlyMap<string, string>; selfClosing: boolean } {
   let text = body;
   const selfClosing = text.endsWith("/");
   if (selfClosing) text = text.slice(0, -1);
-  const m = /^([^\s/>=]+)/.exec(text);
+  // Most tags are a bare name (`ele`, `ns3:hr`): what the general path below would make of them.
+  if (plainName(text)) return { name: text, attrs: NO_ATTRS, selfClosing };
+  const m = TAG_NAME.exec(text);
   if (!m?.[1]) throw unreadable();
   const name = m[1];
   const attrs = new Map<string, string>();
   const rest = text.slice(name.length);
-  const re = /\s+([^\s=]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
+  const re = ATTRIBUTE;
   let at = 0;
   while (at < rest.length) {
-    if (/^\s*$/.test(rest.slice(at))) break;
+    BLANK_TO_END.lastIndex = at;
+    if (BLANK_TO_END.test(rest)) break;
     re.lastIndex = at;
     const a = re.exec(rest);
     if (!a?.[1]) throw unreadable();
@@ -152,6 +193,86 @@ export class GpxReader {
     if (rest.length > MAX_TOKEN) throw unreadable();
     s.pending = bytesToBinary(rest);
     return out;
+  }
+
+  /**
+   * Reads a whole document already decoded (a leading BOM kept as U+FEFF): the same tokens, checks and tracks as
+   * `push` on its UTF-8 bytes followed by `end`, without a decode per token.
+   */
+  pushText(text: string): GpxTrack[] {
+    const s = this.state;
+    const out: GpxTrack[] = [];
+    const n = text.length;
+    let i = 0;
+    while (i < n) {
+      if (text.charCodeAt(i) !== LT) {
+        const lt = text.indexOf("<", i);
+        // Text still being captured at the end of the file: an element is open, so the file is incomplete.
+        if (lt === -1 && s.capture && !s.capture.done) throw unreadable();
+        const end = lt === -1 ? n : lt;
+        this.textRun(text, i, end);
+        i = end;
+        continue;
+      }
+      const end = tokenEndText(text, i);
+      if (end === -1) throw unreadable(); // a token cut off by the end of the file
+      this.tokenText(text, i, end, out);
+      i = end;
+    }
+    if (!s.sawRoot || !s.rootClosed) throw unreadable();
+    return out;
+  }
+
+  /** `text` for decoded text. Bytes EF, BB and BF before the root are U+FEFB, U+FEFF, U+FFFB and U+FFFF here. */
+  private textRun(text: string, from: number, to: number): void {
+    const s = this.state;
+    const c = s.capture;
+    if (c && !c.done && s.stack.length === c.depth) {
+      c.text += text.slice(from, to);
+      return;
+    }
+    if (s.stack.length === 0) {
+      for (let k = from; k < to; k++) {
+        const b = text.charCodeAt(k);
+        const ok =
+          b === 0x20 ||
+          b === 0x09 ||
+          b === 0x0a ||
+          b === 0x0d ||
+          (!s.sawRoot && (b === 0xfeff || b === 0xfefb || b === 0xfffb || b === 0xffff));
+        if (!ok) throw unreadable();
+      }
+    }
+  }
+
+  /** `token` for decoded text: the token is `text[from, to)`. */
+  private tokenText(text: string, from: number, to: number, out: GpxTrack[]): void {
+    const s = this.state;
+    const second = text.charCodeAt(from + 1);
+    if (second === 0x21 /* ! */) {
+      if (text.charCodeAt(from + 2) === 0x5b /* [ CDATA */) {
+        const c = s.capture;
+        if (c && !c.done && s.stack.length === c.depth) {
+          c.text += text.slice(from + 9, to - 3);
+        } else if (s.stack.length === 0) {
+          throw unreadable();
+        }
+      }
+      return; // comment
+    }
+    if (second === 0x3f) return; // processing instruction / XML declaration
+    if (second === 0x2f /* / */) {
+      let name = text.slice(from + 2, to - 1);
+      // Printable ASCII at both ends: nothing for trim() to remove.
+      const a = name.charCodeAt(0);
+      const b = name.charCodeAt(name.length - 1);
+      if (!(a > 0x20 && a < 0x7f && b > 0x20 && b < 0x7f)) name = name.trim();
+      this.close(localName(name), out);
+      return;
+    }
+    const tag = parseTag(text.slice(from + 1, to - 1));
+    this.open(localName(tag.name), tag.attrs);
+    if (tag.selfClosing) this.close(localName(tag.name), out);
   }
 
   /** Ends the input; the document must be complete. */
@@ -264,7 +385,7 @@ export class GpxReader {
     if (tag.selfClosing) this.close(localName(tag.name), out);
   }
 
-  private open(name: string, attrs: Map<string, string>): void {
+  private open(name: string, attrs: ReadonlyMap<string, string>): void {
     const s = this.state;
     if (s.rootClosed) throw unreadable();
     if (s.stack.length === 0) {
@@ -332,8 +453,42 @@ export class GpxReader {
   }
 }
 
+/** `tokenEnd` for decoded text: the index just past the token starting at `text[i]` = `<`, or -1 at the end. */
+function tokenEndText(text: string, i: number): number {
+  const second = text.charCodeAt(i + 1);
+  if (Number.isNaN(second)) return -1;
+  const after = (lit: string, from: number) => {
+    const k = text.indexOf(lit, from);
+    return k === -1 ? -1 : k + lit.length;
+  };
+  if (second === 0x21 /* ! */) {
+    if (text.startsWith("<!--", i)) return after("-->", i + 4);
+    if (text.startsWith("<![CDATA[", i)) return after("]]>", i + 9);
+    // A DOCTYPE or ENTITY declaration, or `<!` cut off by the end: unreadable either way.
+    throw unreadable();
+  }
+  if (second === 0x3f /* ? */) return after("?>", i + 2);
+  // A tag: '>' outside quoted attribute values.
+  let quote = 0;
+  for (let k = i + 1; k < text.length; k++) {
+    const b = text.charCodeAt(k);
+    if (quote) {
+      if (b === quote) quote = 0;
+    } else if (b === 0x22 || b === 0x27) {
+      quote = b;
+    } else if (b === LT) {
+      throw unreadable();
+    } else if (b === GT) {
+      return k + 1;
+    }
+  }
+  return -1;
+}
+
 /** Parses a whole GPX file. */
 export function parseGpx(bytes: Uint8Array): GpxTrack[] {
   const r = new GpxReader();
+  const text = tryDecodeUtf8(bytes);
+  if (text !== null) return r.pushText(text);
   return [...r.push(bytes), ...r.end()];
 }

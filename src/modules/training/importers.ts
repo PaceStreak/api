@@ -252,9 +252,24 @@ export function parse(
 const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
 const SPECIAL_FLOAT = /^[+-]?(inf|infinity|nan)$/i;
 
+/** True for `[+-]digits[.digits]`: the spelling of nearly every number in a file, and a decimal as is. */
+function plainDecimal(s: string): boolean {
+  const n = s.length;
+  let i = s.charCodeAt(0) === 0x2d || s.charCodeAt(0) === 0x2b ? 1 : 0;
+  const first = i;
+  while (i < n && s.charCodeAt(i) >= 0x30 && s.charCodeAt(i) <= 0x39) i++;
+  if (i === first) return false;
+  if (i < n && s.charCodeAt(i) === 0x2e) {
+    i++;
+    while (i < n && s.charCodeAt(i) >= 0x30 && s.charCodeAt(i) <= 0x39) i++;
+  }
+  return i === n;
+}
+
 /** Python `float(text)`: surrounding whitespace allowed, otherwise strict. */
 function pyFloat(s: string | null): number {
   if (s === null) throw new TypeError("None");
+  if (plainDecimal(s)) return Number(s);
   const trimmed = s.trim();
   const t = trimmed.includes("_") ? trimmed.replaceAll("_", "") : trimmed;
   // A decimal holds no letter of "inf" or "nan", so it is plain `Number`.
@@ -309,8 +324,47 @@ function offsetOf(off: string): number | null {
   return (off.charCodeAt(0) === 0x2d ? -1 : 1) * (h * 60 + m);
 }
 
+const digit = (s: string, i: number) => s.charCodeAt(i) - 0x30;
+const digits2 = (s: string, i: number) => digit(s, i) * 10 + digit(s, i + 1);
+
+/**
+ * `YYYY-MM-DDTHH:MM:SSZ` or `YYYY-MM-DDTHH:MM:SS.mmmZ`, as GPS devices write every point, read by position;
+ * null for any other spelling (and for fields out of their ordinary range), which the general reader takes.
+ */
+function canonicalUtc(v: string): number | null {
+  const n = v.length;
+  if (n !== 20 && n !== 24) return null;
+  if (v.charCodeAt(n - 1) !== 0x5a /* Z */ || v.charCodeAt(10) !== 0x54 /* T */) return null;
+  if (
+    v.charCodeAt(4) !== 0x2d ||
+    v.charCodeAt(7) !== 0x2d ||
+    v.charCodeAt(13) !== 0x3a ||
+    v.charCodeAt(16) !== 0x3a
+  )
+    return null;
+  if (n === 24 && v.charCodeAt(19) !== 0x2e) return null;
+  for (const k of n === 24 ? CANONICAL_DIGITS_MS : CANONICAL_DIGITS) {
+    const c = v.charCodeAt(k);
+    if (c < 0x30 || c > 0x39) return null;
+  }
+  const ms = n === 24 ? digit(v, 20) * 100 + digits2(v, 21) : 0;
+  return utcOf(
+    digits2(v, 0) * 100 + digits2(v, 2),
+    digits2(v, 5),
+    digits2(v, 8),
+    digits2(v, 11),
+    digits2(v, 14),
+    digits2(v, 17),
+    ms,
+  );
+}
+const CANONICAL_DIGITS = [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18];
+const CANONICAL_DIGITS_MS = [...CANONICAL_DIGITS, 20, 21, 22];
+
 /** Python `datetime.fromisoformat` (Z accepted), naive read as UTC; ms and offset minutes. */
 function isoInstant(value: string, naiveZone = "UTC"): { ms: number; offsetMin: number } | null {
+  const canonical = canonicalUtc(value);
+  if (canonical !== null) return { ms: canonical, offsetMin: 0 };
   const m = ISO_INSTANT.exec(value.trim());
   if (m === null) return null;
   const [, y, mo, d, h = "00", mi = "00", s = "00", frac = "", off] = m;
@@ -351,9 +405,13 @@ function isoInstant(value: string, naiveZone = "UTC"): { ms: number; offsetMin: 
   return { ms, offsetMin };
 }
 
-const haversine = (a: readonly [number, number], b: readonly [number, number]) => {
+/** Metres between two points given in degrees. */
+const haversine = (lat1d: number, lon1d: number, lat2d: number, lon2d: number) => {
   const r = Math.PI / 180;
-  const [lat1, lon1, lat2, lon2] = [a[0] * r, a[1] * r, b[0] * r, b[1] * r];
+  const lat1 = lat1d * r;
+  const lon1 = lon1d * r;
+  const lat2 = lat2d * r;
+  const lon2 = lon2d * r;
   const h =
     Math.sin((lat2 - lat1) / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin((lon2 - lon1) / 2) ** 2;
   return 2 * 6_371_000 * Math.asin(Math.sqrt(h));
@@ -408,14 +466,16 @@ export function parseGpxFile(data: Uint8Array, discipline: string | null = null)
     }
     let distance = 0;
     const trackPts: [number, number][] = [];
-    points.forEach((p, k) => {
+    const elevations: number[] = [];
+    for (let k = 0; k < points.length; k++) {
+      const p = points[k] as (typeof points)[number];
       const prev = points[k - 1];
-      if (prev !== undefined) distance += haversine([prev.lat, prev.lon], [p.lat, p.lon]);
+      if (prev !== undefined) distance += haversine(prev.lat, prev.lon, p.lat, p.lon);
       if (p.t !== null) trackPts.push([distance, p.t.ms]);
-    });
+      if (p.ele !== null) elevations.push(p.ele);
+    }
     let climb = 0;
     let pending = 0;
-    const elevations = points.flatMap((p) => (p.ele === null ? [] : [p.ele]));
     for (let k = 0; k + 1 < elevations.length; k++) {
       pending = Math.max(0, pending + ((elevations[k + 1] as number) - (elevations[k] as number)));
       if (pending >= 3) {

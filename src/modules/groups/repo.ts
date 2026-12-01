@@ -72,6 +72,12 @@ export const myGroups = (db: Db, me: string) =>
 export const ownedCount = (db: Db, me: string) =>
   db.all<{ n: number }>(sql`SELECT count(*) AS n FROM groups WHERE owner_id = ${me}`);
 
+/** Whether there is no block either way between `me` and the owner of the group with this code. */
+export const ownerUnblocked = (db: Db, code: string, me: string) =>
+  db.all<{ ok: number }>(
+    sql`SELECT ${notBlocked(me, sql`(SELECT owner_id FROM groups WHERE invite_code = ${code})`)} AS ok`,
+  );
+
 export const groupByCode = (db: Db, code: string) =>
   db.select().from(groups).where(eq(groups.inviteCode, code));
 
@@ -313,6 +319,17 @@ export const board = (db: Db, challengeId: string) =>
   );
 
 /**
+ * Participants (not left) the viewer may not see on the board: a block either way, or no longer social (suspended,
+ * leaving, under age). Their scores still count toward everyone's rank; only their row is left out. Never the viewer.
+ */
+export const hiddenParticipants = (db: Db, challengeId: string, viewer: string, year: number) =>
+  db.all<{ user_id: string }>(
+    sql`SELECT cp.user_id FROM challenge_participants cp JOIN profiles p ON p.user_id = cp.user_id
+      WHERE cp.challenge_id = ${challengeId} AND cp.left_at IS NULL AND cp.user_id <> ${viewer}
+        AND NOT (${socialOk("p", year)} AND ${notBlocked(viewer, sql`cp.user_id`)})`,
+  );
+
+/**
  * active_days: distinct app-logged dates per participant inside the challenge's window, logged within 3 days of
  * when they happened (backfilling a fortnight on the last day is what a challenge must not reward). The window
  * and disciplines come from the challenge row itself, so this rides in the same batch as reading it; the service
@@ -500,6 +517,7 @@ const cases: Case[] = [
   { name: "groups.myGroups", build: (db) => myGroups(db, U) },
   { name: "groups.ownedCount", build: (db) => ownedCount(db, U) },
   { name: "groups.groupByCode", build: (db) => groupByCode(db, "abcdefgh") },
+  { name: "groups.ownerUnblocked", build: (db) => ownerUnblocked(db, "abcdefgh", U) },
   { name: "groups.memberCount", build: (db) => memberCount(db, G) },
   { name: "groups.patchGroup", build: (db) => patchGroup(db, G, { name: "x" }) },
   { name: "groups.deleteGroup", build: (db) => deleteGroup(db, G) },
@@ -521,6 +539,7 @@ const cases: Case[] = [
   { name: "groups.participantCount", build: (db) => participantCount(db, G) },
   { name: "groups.listChallenges", build: (db) => listChallenges(db, U, D) },
   { name: "groups.board", build: (db) => board(db, G) },
+  { name: "groups.hiddenParticipants", build: (db) => hiddenParticipants(db, G, U, Y) },
   {
     name: "groups.activeDays",
     build: (db) => activeDays(db, G),

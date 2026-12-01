@@ -14,7 +14,7 @@ import { actionUrl, isDone, scheduled } from "../../modules/habits/service.ts";
 import { type NotifyInput, notifyMany } from "../../modules/notifications/service.ts";
 import { chunk } from "../dispatch.ts";
 import type { Tick } from "../scheduled.ts";
-import { hoursByZone } from "../zones.ts";
+import { dueHoursByZone } from "../zones.ts";
 import { distinctZones, type HabitRow, IN_CHUNK } from "./repo.ts";
 
 export interface SlicedJob {
@@ -38,13 +38,18 @@ export function zonesOf(ctx: Ctx, tick: Tick): Promise<string[]> {
   return z;
 }
 
-/** Zones grouped by their local hour at `now`, each group chunked for the parameter limit. */
+/**
+ * Zones grouped by the local hours due at `now` (jobs/zones `dueHours`: the hour, plus one a spring-forward just
+ * skipped, so a zone can sit in two groups), each group chunked for the parameter limit.
+ */
 export function zonesByHour(zones: readonly string[], now: number): [number, string[]][] {
   const groups = new Map<number, string[]>();
-  for (const [tz, h] of hoursByZone(zones, now)) {
-    const list = groups.get(h);
-    if (list === undefined) groups.set(h, [tz]);
-    else list.push(tz);
+  for (const [tz, hours] of dueHoursByZone(zones, now)) {
+    for (const h of hours) {
+      const list = groups.get(h);
+      if (list === undefined) groups.set(h, [tz]);
+      else list.push(tz);
+    }
   }
   return [...groups].flatMap(([h, zs]) => chunk(zs, IN_CHUNK).map((part): [number, string[]] => [h, part]));
 }

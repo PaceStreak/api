@@ -3,10 +3,10 @@
  * days left and it is still reachable, suggest some encouragement. Never about a paused buddy, never twice in one
  * of the buddy's weeks, and it says nothing about why they're short. A pair id is the unit of work.
  */
-import { addDays, daysBetween, localDate, localHour, weekStart } from "../../lib/time.ts";
+import { addDays, daysBetween, localDate, weekStart } from "../../lib/time.ts";
 import type { NotifyInput } from "../../modules/notifications/service.ts";
 import { chunk } from "../dispatch.ts";
-import { zonesAtHour } from "../zones.ts";
+import { dueHours, zonesAtHour } from "../zones.ts";
 import { insertNotes, readAll, readChunked, type SlicedJob, unique, zonesOf } from "./common.ts";
 import { activePairs, buddyCandidates, buddyProfiles, buddyStats, IN_CHUNK } from "./repo.ts";
 
@@ -67,7 +67,7 @@ export const buddyNudges: SlicedJob = {
         if (hp === undefined || bp === undefined || bs === undefined || bs.recentWeeks.length === 0) continue;
         // Python nudged regardless; nobody inactive, leaving or suspended hears about, or is talked about to, a buddy.
         if (hp.live !== 1 || bp.live !== 1) continue;
-        if (localHour(now, hp.timezone) !== buddyClock.hour) continue;
+        if (!dueHours(hp.timezone, now).includes(buddyClock.hour)) continue;
         if (bs.recentWeeks.at(-1) !== "open") continue; // kept already, or paused: nothing to say
         const today = localDate(now, bp.timezone);
         const week = buddyClock.weekStart(today, bp.weekStartsOn);

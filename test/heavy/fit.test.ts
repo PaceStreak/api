@@ -175,6 +175,180 @@ describe("fit reader", () => {
     });
   });
 
+  it("reads odd definitions as before: repeated fields, short and zero-valued fields, early compressed times", () => {
+    const w = new FitWriter()
+      // A field-less definition and its (empty) message.
+      .define(0, 49, [])
+      .data(0, [])
+      // A compressed timestamp before any timestamp counts from zero.
+      .define(1, 20, [[3, 1, 0x02]])
+      .data(1, [[100]], 7)
+      // An unrelated message's timestamp still sets the base for compressed headers.
+      .define(2, 21, [
+        [253, 4, 0x86],
+        [0, 1, 0x00],
+      ])
+      .data(2, [u32(T0 + 33, true), [0]])
+      .data(1, [[101]], (T0 + 35) & 0x1f)
+      // A record with heart rate twice (the last wins), altitude one byte short, distance as uint32z zero, and a
+      // signed byte at its invalid value.
+      .define(3, 20, [
+        [253, 4, 0x86],
+        [3, 1, 0x02],
+        [3, 1, 0x02],
+        [2, 1, 0x84],
+        [5, 4, 0x8c],
+        [13, 1, 0x01],
+      ])
+      .data(3, [u32(T0 + 40, true), [150], [0xff], [7], u32(0, true), [0x7f]])
+      .data(3, [u32(T0 + 41, true), [0xff], [151], [7], u32(5000, true), [3]])
+      // A big-endian lap with an unnamed sport and a uint8z sub-sport of zero.
+      .define(
+        4,
+        19,
+        [
+          [253, 4, 0x86],
+          [2, 4, 0x86],
+          [25, 1, 0x00],
+          [39, 1, 0x0a],
+          [7, 4, 0x86],
+          [15, 1, 0x02],
+          [16, 1, 0x02],
+          [21, 2, 0x84],
+        ],
+        { bigEndian: true },
+      )
+      .data(4, [
+        u32(T0 + 50, false),
+        u32(T0, false),
+        [200],
+        [0],
+        u32(50_000, false),
+        [140],
+        [160],
+        u16(7, false),
+      ])
+      // A session whose sport field is a uint16 (an unexpected size): read as the number it holds.
+      .define(5, 18, [
+        [2, 4, 0x86],
+        [5, 2, 0x84],
+        [6, 1, 0x00],
+        [9, 4, 0x86],
+      ])
+      .data(5, [u32(T0, true), u16(1, true), [255], u32(0xffffffff, true)]);
+    const { messages, error } = parseFit(w.bytes());
+    expect(error).toBeNull();
+    expect(messages).toEqual<FitMessage[]>([
+      {
+        kind: "record",
+        timestamp: ms(7),
+        lat: null,
+        lon: null,
+        distance: null,
+        altitude: null,
+        heartRate: 100,
+      },
+      {
+        kind: "record",
+        timestamp: ms(T0 + 35),
+        lat: null,
+        lon: null,
+        distance: null,
+        altitude: null,
+        heartRate: 101,
+      },
+      {
+        kind: "record",
+        timestamp: ms(T0 + 40),
+        lat: null,
+        lon: null,
+        distance: null,
+        altitude: null,
+        heartRate: null,
+      },
+      {
+        kind: "record",
+        timestamp: ms(T0 + 41),
+        lat: null,
+        lon: null,
+        distance: 50,
+        altitude: null,
+        heartRate: 151,
+      },
+      {
+        kind: "lap",
+        timestamp: ms(T0 + 50),
+        startTime: ms(T0),
+        sport: "200",
+        subSport: null,
+        totalElapsedTime: 50,
+        totalTimerTime: null,
+        totalDistance: null,
+        totalAscent: 7,
+        avgHeartRate: 140,
+        maxHeartRate: 160,
+      },
+      {
+        kind: "session",
+        timestamp: null,
+        startTime: ms(T0),
+        sport: "running",
+        subSport: null,
+        totalElapsedTime: null,
+        totalTimerTime: null,
+        totalDistance: null,
+        totalAscent: null,
+        avgHeartRate: null,
+        maxHeartRate: null,
+      },
+    ]);
+  });
+
+  it("reads a 12-byte header and a 14-byte header whose CRC is zero", () => {
+    const body = new FitWriter()
+      .define(0, 20, [
+        [253, 4, 0x86],
+        [3, 1, 0x02],
+      ])
+      .data(0, [u32(T0, true), [99]])
+      .bytes()
+      .subarray(14);
+    const records = body.subarray(0, body.length - 2);
+    for (const size of [12, 14]) {
+      const header = new Uint8Array(size);
+      header[0] = size;
+      header[1] = 0x10;
+      header.set(u32(records.length, true), 4);
+      header.set([0x2e, 0x46, 0x49, 0x54], 8);
+      const all = new Uint8Array([...header, ...records, 0, 0]);
+      all.set(u16(fitCrc(all.subarray(0, all.length - 2)), true), all.length - 2);
+      expect(parseFit(all)).toEqual({
+        messages: [
+          {
+            kind: "record",
+            timestamp: ms(T0),
+            lat: null,
+            lon: null,
+            distance: null,
+            altitude: null,
+            heartRate: 99,
+          },
+        ],
+        error: null,
+      });
+    }
+  });
+
+  it("reports a data message for an undefined local type, keeping what came before", () => {
+    const w = new FitWriter()
+      .define(0, 20, [[3, 1, 0x02]])
+      .data(0, [[90]])
+      .data(5, []);
+    const { messages, error } = parseFit(w.bytes());
+    expect(error).toBe("undefined local message");
+    expect(messages).toHaveLength(1);
+  });
+
   it("reads chained files", () => {
     const { messages, error } = parseFit(chained);
     expect(error).toBeNull();

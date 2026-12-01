@@ -1358,10 +1358,18 @@ export async function revokeTrustedDevice(
   id: string,
   cookie: string | undefined,
 ): Promise<boolean> {
-  const [gone] = await authed.write(
-    repo.deleteTrustedDevice(ctx.db, authed.userId, id),
-    event(ctx, authed.userId, "trusted_device_revoked", null, { device: id }),
-  );
+  // Guarded, so an id that is not one of the caller's devices logs no revocation.
+  let gone: { id: string; tokenHash: string }[];
+  try {
+    [, gone] = await authed.write(
+      abortUnless(ctx.db, repo.trustedDeviceOwned(authed.userId, id)),
+      repo.deleteTrustedDevice(ctx.db, authed.userId, id),
+      event(ctx, authed.userId, "trusted_device_revoked", null, { device: id }),
+    );
+  } catch (err) {
+    if (isCondAbort(err)) throw new HttpError(404, "Device not found");
+    throw err;
+  }
   const row = gone[0];
   if (row === undefined) throw new HttpError(404, "Device not found");
   return cookie !== undefined && timingSafeEqualStr(row.tokenHash, await trustedHash(ctx, cookie));

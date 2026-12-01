@@ -82,3 +82,35 @@ describe("change-password", () => {
     expect(notices()).toBe(10);
   });
 });
+
+describe("security events", () => {
+  type Event = { kind: string; label: string };
+  const events = async (token: string) => jsonOf<Event[]>(await api("/v1/me/security-events", { token }));
+
+  it("label every kind the API writes, and log a device revocation only when one was revoked", async () => {
+    const { token, password } = await signup();
+    const missing = await api(`/v1/auth/trusted-devices/${crypto.randomUUID()}`, { method: "DELETE", token });
+    expect(missing.status).toBe(404);
+    expect((await events(token)).map((e) => e.kind)).not.toContain("trusted_device_revoked");
+
+    expect((await api("/v1/auth/trusted-devices", { method: "DELETE", token })).status).toBe(204);
+    expect((await api("/v1/auth/2fa/email", { json: { password, enabled: false }, token })).status).toBe(200);
+    expect((await api("/v1/auth/2fa/email", { json: { password, enabled: true }, token })).status).toBe(200);
+    expect((await api("/v1/me/calendar", { method: "POST", token })).status).toBe(201);
+    expect((await api("/v1/me/calendar", { method: "POST", token })).status).toBe(201);
+    expect((await api("/v1/me/calendar", { method: "DELETE", token })).status).toBe(204);
+
+    const all = await events(token);
+    expect(all.map((e) => e.kind)).toEqual(
+      expect.arrayContaining([
+        "trusted_devices_revoked",
+        "email_2fa_disabled",
+        "email_2fa_enabled",
+        "calendar_feed_created",
+        "calendar_feed_rotated",
+        "calendar_feed_revoked",
+      ]),
+    );
+    for (const e of all) expect(e.label, e.kind).not.toBe(e.kind);
+  });
+});

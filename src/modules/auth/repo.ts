@@ -452,6 +452,9 @@ export const deleteTrustedDevice = (db: Db, userId: string, id: string) =>
     .where(and(eq(trustedDevices.id, id), eq(trustedDevices.userId, userId)))
     .returning({ id: trustedDevices.id, tokenHash: trustedDevices.tokenHash });
 
+export const trustedDeviceOwned = (userId: string, id: string) =>
+  sql`EXISTS (SELECT 1 FROM trusted_devices WHERE id = ${id} AND user_id = ${userId})`;
+
 export const deleteTrustedDevices = (db: Db, userId: string) =>
   db.delete(trustedDevices).where(eq(trustedDevices.userId, userId));
 

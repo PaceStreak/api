@@ -372,7 +372,12 @@ describe("D1 queries per invocation", () => {
       ...people.map((userId, i) =>
         db
           .update(profiles)
-          .set({ timezone: zones[i % zones.length] as string, reminderHour: (i * 7) % 24 })
+          .set({
+            timezone: zones[i % zones.length] as string,
+            // Each zone holds every 6th person, 40 of them: the next 24 take every hour (a stride like 7 gave a
+            // zone four hours only, and a tick at 16:00 UTC found nobody due).
+            reminderHour: Math.floor(i / zones.length) % 24,
+          })
           .where(eq(profiles.userId, userId)),
       ),
       ...people.flatMap((userId, i) =>

@@ -165,6 +165,38 @@ describe("habit import", () => {
   });
 });
 
+describe("inbox paging", () => {
+  it("never skips a note created in the same millisecond as the last one on a page", async () => {
+    const me = await signup(uniqueEmail("inbox"));
+    const at = Date.now() - 60_000;
+    const ids = Array.from({ length: 5 }, () => uuid7(at));
+    await db.insert(notifications).values(
+      ids.map((id, i) => ({
+        id,
+        userId: me.userId,
+        kind: "test",
+        category: "social",
+        title: `Note ${i}`,
+        createdAt: at,
+        updatedAt: at,
+      })),
+    );
+    const seen: string[] = [];
+    let before: string | null = null;
+    for (let i = 0; i < 5; i++) {
+      const page: Json = await ok(
+        await api(`/v1/notifications?limit=2${before ? `&before=${encodeURIComponent(before)}` : ""}`, {
+          token: me.token,
+        }),
+      );
+      seen.push(...page.items.map((n: Json) => n.id));
+      before = page.next;
+      if (before === null) break;
+    }
+    expect(seen.sort()).toEqual([...ids].sort());
+  });
+});
+
 describe("meal entries", () => {
   it("a recipe entry with a food id that isn't the caller's stores no reference to it", async () => {
     const owner = await person();

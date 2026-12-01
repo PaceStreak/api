@@ -4,11 +4,19 @@ import { eq, inArray } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import type { Ctx } from "../src/ctx.ts";
 import { runBatch, writeBatch } from "../src/db/batch.ts";
-import { groupMembers, groups, notifications, profiles, pushSubscriptions } from "../src/db/schema/index.ts";
+import {
+  groupMembers,
+  groups,
+  notifications,
+  profiles,
+  pushSubscriptions,
+  users,
+} from "../src/db/schema/index.ts";
 import { createConsumerRegistry, handleQueue } from "../src/jobs/consumer.ts";
 import { b64urlEncode } from "../src/lib/b64url.ts";
 import { MAX_FAILURES } from "../src/lib/push/send.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
+import * as notifRepo from "../src/modules/notifications/repo.ts";
 import * as notif from "../src/modules/notifications/service.ts";
 import { sent, signup } from "./fixtures/auth.ts";
 import { testDb } from "./fixtures/db.ts";
@@ -59,6 +67,22 @@ const subsOf = (ctx: Ctx, userId: string) =>
   ctx.db.select().from(pushSubscriptions).where(eq(pushSubscriptions.userId, userId));
 
 describe("inbox", () => {
+  it("marks the most ids POST /read takes within D1's 100 bound parameters", async () => {
+    const { db } = testDb();
+    const ids = Array.from({ length: 200 }, () => crypto.randomUUID());
+    // D1 refuses a statement binding more than 100 parameters; local SQLite does not, so this checks the SQL.
+    expect(notifRepo.markRead(db, "u", ids, 0).toSQL().params.length).toBeLessThanOrEqual(100);
+    const me = await signup();
+    const ctx = jobCtx();
+    const [id] = await seedNotes(ctx, [{ userId: me.userId, kind: "x", category: "social", title: "Hi" }]);
+    const res = await api("/v1/notifications/read", {
+      token: me.token,
+      json: { ids: [...ids.slice(1), id] },
+    });
+    expect(res.status).toBe(200);
+    expect((await read(ctx, [id ?? ""]))[0]?.readAt).not.toBeNull();
+  });
+
   it("lists newest first with actor profiles, pages by created_at, counts and marks read", async () => {
     const me = await signup();
     const actor = await signup();
@@ -304,6 +328,18 @@ describe("email unsubscribe", () => {
     expect(prefs.categories.find((c) => c.id === "digest")).toMatchObject({ email: false });
     expect((await api("/v1/notifications/unsubscribe/one-click?u=x", { method: "POST" })).status).toBe(422);
   });
+
+  it("a link from an account deleted since still answers done", async () => {
+    const ctx = jobCtx();
+    const gone = crypto.randomUUID();
+    const s = await notif.signUnsubscribe(ctx, gone, "digest");
+    const res = await api(`/v1/notifications/unsubscribe/one-click?u=${gone}&c=digest&s=${s}`, {
+      method: "POST",
+    });
+    // Was a 409 "saved twice at once" from the preferences row's foreign key; a mail client may retry that.
+    expect(res.status).toBe(200);
+    expect(await jsonOf(res)).toEqual({ detail: "Done - no more 'Weekly summary' emails." });
+  });
 });
 
 describe("deliver consumer", () => {
@@ -380,6 +416,20 @@ describe("deliver consumer", () => {
     await notif.deliver(ctx, [security ?? ""]);
     expect(pushes.calls).toHaveLength(1);
     expect(await subsOf(ctx, me.userId)).toEqual([]);
+  });
+
+  it("pushes nothing to an account that was deactivated, as it emails nothing", async () => {
+    const me = await signup();
+    await subscribe(me.token);
+    const ctx = jobCtx();
+    await ctx.db.update(users).set({ isActive: false }).where(eq(users.id, me.userId));
+    const pushes = mockFetch((u) => u.href.startsWith(PUSH), new Response(null, { status: 201 }));
+    const [id] = await seedNotes(ctx, [
+      { userId: me.userId, kind: "kudos", category: "social", title: "Someone gave you kudos" },
+    ]);
+    await notif.deliver(ctx, [id ?? ""]);
+    expect(pushes.calls).toHaveLength(0);
+    expect((await read(ctx, [id ?? ""]))[0]?.deliveredAt).not.toBeNull();
   });
 
   it("keeps a muted group's notes in the inbox only", async () => {

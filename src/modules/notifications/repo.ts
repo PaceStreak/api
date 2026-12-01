@@ -14,7 +14,13 @@ import {
 
 // ---- inbox ------------------------------------------------------------------------------------------------
 
-export const inbox = (db: Db, userId: string, before: number | null, limit: number) =>
+/** Newest first on `(created_at, id)`, so notes made in the same millisecond page without one being skipped. */
+export const inbox = (
+  db: Db,
+  userId: string,
+  before: { at: number; id: string | null } | null,
+  limit: number,
+) =>
   db
     .select({
       id: notifications.id,
@@ -37,10 +43,14 @@ export const inbox = (db: Db, userId: string, before: number | null, limit: numb
     .where(
       and(
         eq(notifications.userId, userId),
-        before === null ? undefined : lt(notifications.createdAt, before),
+        before === null
+          ? undefined
+          : before.id === null
+            ? lt(notifications.createdAt, before.at)
+            : sql`(${notifications.createdAt}, ${notifications.id}) < (${before.at}, ${before.id})`,
       ),
     )
-    .orderBy(desc(notifications.createdAt))
+    .orderBy(desc(notifications.createdAt), desc(notifications.id))
     .limit(limit + 1);
 
 export const unreadCount = (db: Db, userId: string) =>
@@ -57,7 +67,10 @@ export const markRead = (db: Db, userId: string, ids: readonly string[] | null, 
       and(
         eq(notifications.userId, userId),
         isNull(notifications.readAt),
-        ids === null ? undefined : inArray(notifications.id, [...ids]),
+        // One JSON parameter however many ids (up to 200): D1 binds at most 100 parameters per statement.
+        ids === null
+          ? undefined
+          : sql`${notifications.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`,
       ),
     );
 
@@ -307,7 +320,8 @@ export const explain: ExplainCase[] = [
         WHERE true ON CONFLICT DO NOTHING RETURNING id`,
   },
   { name: "notifications.inbox", build: (db) => inbox(db, "u", null, 30) },
-  { name: "notifications.inboxBefore", build: (db) => inbox(db, "u", 1, 30) },
+  { name: "notifications.inboxBefore", build: (db) => inbox(db, "u", { at: 1, id: "n" }, 30) },
+  { name: "notifications.inboxBeforeOld", build: (db) => inbox(db, "u", { at: 1, id: null }, 30) },
   { name: "notifications.unreadCount", build: (db) => unreadCount(db, "u") },
   { name: "notifications.markRead", build: (db) => markRead(db, "u", ["a"], 0) },
   { name: "notifications.markAllRead", build: (db) => markRead(db, "u", null, 0) },

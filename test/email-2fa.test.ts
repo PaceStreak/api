@@ -218,11 +218,11 @@ describe("email codes at sign-in: resend", () => {
     expect((await verify(client, ch.mfa_token, next)).status).toBe(200);
   });
 
-  it("five per hour per account", async () => {
+  it("five per hour per account, the sign-in's own code included", async () => {
     const clock = useFixedClock();
     const { client, email } = await account();
     const ch = await challenge(client, email);
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 4; i++) {
       clock.advance(61_000);
       const r = await client.call("/v1/auth/2fa/resend", { json: { mfa_token: ch.mfa_token } });
       expect(r.status, await r.clone().text()).toBe(200);
@@ -232,6 +232,8 @@ describe("email codes at sign-in: resend", () => {
     const sixth = await client.call("/v1/auth/2fa/resend", { json: { mfa_token: ch.mfa_token } });
     expect(sixth.status).toBe(429);
     expect(await sixth.json()).toEqual({ detail: "Slow down - try again in a little while." });
+    // Signing in again is no way around it.
+    expect((await password(new Client(), email)).status).toBe(429);
     expect(mailsTo(email)).toBe(before);
     // The last code that did go out still works.
     expect((await verify(client, ch.mfa_token, otpCode("sign-in", email))).status).toBe(200);

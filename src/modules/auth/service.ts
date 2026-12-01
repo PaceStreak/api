@@ -22,6 +22,7 @@ import {
   forbidden,
   HttpError,
   isConstraintError,
+  slowDown,
   unauthorized,
 } from "../../lib/errors.ts";
 import { mailerFor } from "../../lib/mailer/index.ts";
@@ -414,9 +415,29 @@ export async function login(
 }
 
 /**
- * Password accepted, email code needed: one write (the challenge), then the email. The MFA token's `jti` is the
- * challenge id. A failed send is a 503 that still carries the challenge, so the owner can finish with a recovery
- * code, but nothing in it signs anyone in.
+ * The caps every emailed sign-in code counts toward, from a new sign-in or a resend: five an hour per account
+ * (`loginCodeResend`) and the account's mailed codes a day (`codeMailAccount`, shared with verification, reset and
+ * email-change codes). Without them, signing in again (or again resending) mailed a code each time, and one known
+ * password could spend the day's mail budget.
+ */
+function signInCodeCaps(ctx: Ctx, userId: string, now: number) {
+  const hourly = perUser(ctx.db, BUCKETS.loginCodeResend, userId, now);
+  const daily = perUser(ctx.db, BUCKETS.codeMailAccount, userId, now);
+  return {
+    counters: [hourly.counter, daily.counter] as const,
+    allowed: sql`(${hourly.allowed} AND ${daily.allowed})`,
+    check: (h: { count: number }[], d: { count: number }[]) => {
+      hourly.check(h);
+      daily.check(d);
+    },
+  };
+}
+
+/**
+ * Password accepted, email code needed: one write (the caps and the challenge), then the email. Over a cap it is
+ * the resend's 429, and nothing is written or sent. The MFA token's `jti` is the challenge id. A failed send is a
+ * 503 that still carries the challenge, so the owner can finish with a recovery code, but nothing in it signs
+ * anyone in.
  */
 async function emailChallenge(
   ctx: Ctx,
@@ -426,18 +447,26 @@ async function emailChallenge(
   const now = ctx.clock.now();
   const id = uuid7(now);
   const code = sixDigitCode();
-  await commit(ctx, [
-    repo.insertLoginChallenge(
-      ctx.db,
-      {
-        id,
-        userId: user.id,
-        codeHmac: await loginCodeHmac(ctx, user.id, code),
-        expiresAt: now + SETTINGS.loginCodeMinutes * MINUTE,
-      },
-      now,
-    ),
-  ]);
+  const caps = signInCodeCaps(ctx, user.id, now);
+  try {
+    await commit(ctx, [
+      ...caps.counters,
+      abortUnless(ctx.db, caps.allowed),
+      repo.insertLoginChallenge(
+        ctx.db,
+        {
+          id,
+          userId: user.id,
+          codeHmac: await loginCodeHmac(ctx, user.id, code),
+          expiresAt: now + SETTINGS.loginCodeMinutes * MINUTE,
+        },
+        now,
+      ),
+    ]);
+  } catch (err) {
+    if (isCondAbort(err)) throw slowDown();
+    throw err;
+  }
   const challenge: MfaChallenge = {
     mfa_required: true,
     mfa_token: await mfaToken(ctx, user.id, user.tokenVersion, { jti: id, expiresIn: EMAIL_MFA_EXPIRES_IN }),
@@ -454,7 +483,7 @@ async function emailChallenge(
 const CHALLENGE = "Invalid or expired challenge";
 const TOO_MANY_TOTP = "Too many wrong codes. Sign in again.";
 
-/** A new email code for a pending sign-in: one per minute, five per hour per account. */
+/** A new email code for a pending sign-in: one per minute, within the sign-in code caps (`signInCodeCaps`). */
 export async function resendLoginCode(ctx: Ctx, body: { mfa_token: string }, meta: Meta) {
   const claims = await readToken(ctx, body.mfa_token, "mfa");
   if (claims === null) throw unauthorized(CHALLENGE);
@@ -488,20 +517,20 @@ export async function resendLoginCode(ctx: Ctx, body: { mfa_token: string }, met
       },
     );
   if (wait > 0) throw tooSoon(wait);
-  const limit = perUser(ctx.db, BUCKETS.loginCodeResend, u.id, now);
+  const caps = signInCodeCaps(ctx, u.id, now);
   const code = sixDigitCode();
-  const [counter, updated] = await commit(ctx, [
-    limit.counter,
+  const [hourly, daily, updated] = await commit(ctx, [
+    ...caps.counters,
     repo.resendLoginChallenge(ctx.db, {
       id: ch.id,
       codeHmac: await loginCodeHmac(ctx, u.id, code),
       expiresAt: now + SETTINGS.loginCodeMinutes * MINUTE,
       now,
       cooldownMs: cooldown,
-      allowed: limit.allowed,
+      allowed: caps.allowed,
     }),
   ]);
-  limit.check(counter as { count: number }[]);
+  caps.check(hourly as { count: number }[], daily as { count: number }[]);
   // Lost a race with a parallel resend: that one sent the code.
   if ((updated as unknown[]).length === 0) throw tooSoon(SETTINGS.loginCodeResendSeconds);
   if (!(await sendLoginCodeEmail(mailer(ctx), u.email, code, describeAgent(meta.userAgent))))

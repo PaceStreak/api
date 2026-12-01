@@ -146,11 +146,13 @@ export const BUCKETS = {
   export: { bucket: "export", limit: 20, windowSec: 3600 },
   import: { bucket: "import", limit: 5, windowSec: 3600 },
   importHabits: { bucket: "import_habits", limit: 20, windowSec: 3600 },
-  // Email codes at sign-in, per account: on top of the one-minute cooldown on each pending sign-in.
+  // Email codes at sign-in, per account, whether a sign-in or a resend mailed them: on top of the one-minute
+  // cooldown on each pending sign-in. Over it (or `codeMailAccount`), both answer the per-user 429.
   loginCodeResend: { bucket: "login-code-resend", limit: 5, windowSec: 3600 },
   // Mailed codes (resend-verification, forgot-password, change-email), on top of the per-IP minute limit and
   // shared by the three routes: per recipient address (keyed by its HMAC, whether or not it has an account) and
   // per account. Over either, the route answers exactly as usual and sends nothing (src/modules/auth/service.ts).
+  // Emailed sign-in codes count toward the per-account one too.
   codeMailRecipient: { bucket: "code-mail-to", limit: 5, windowSec: 3600 },
   codeMailAccount: { bucket: "code-mail-account", limit: 10, windowSec: 86400 },
   // Every password change mails a security notice from the codes' share of the daily budget, and a change hands

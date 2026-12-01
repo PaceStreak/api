@@ -11,7 +11,8 @@ import { b64urlEncode } from "../src/lib/b64url.ts";
 import { totpAt } from "../src/lib/crypto/totp.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
 import { signupAs } from "./fixtures/admin.ts";
-import { Client, loginToken, otpCode, PASSWORD, signup } from "./fixtures/auth.ts";
+import { Client, loginToken, otpCode, PASSWORD, register, sent, signup } from "./fixtures/auth.ts";
+import { useFixedClock } from "./fixtures/clock.ts";
 import { testDb } from "./fixtures/db.ts";
 import { api, jsonOf } from "./fixtures/http.ts";
 import { person } from "./fixtures/profile.ts";
@@ -373,5 +374,45 @@ describe("authenticator sign-in challenges", () => {
       json: { mfa_token: token, code: me.codes[1] },
     });
     expect(second.status).toBe(401);
+  });
+});
+
+describe("emailed sign-in codes", () => {
+  const codesTo = (email: string) =>
+    sent.filter((m) => m.startsWith(`[email:console] to=${email} `) && m.includes("sign-in code")).length;
+  // A fresh client (and IP) each time: the per-IP sign-in limits are not what is tested here.
+  const login = (_: Client, email: string) =>
+    new Client().call("/v1/auth/login", { json: { email, password: PASSWORD } });
+
+  it("signing in again counts toward the hourly cap, like a resend", async () => {
+    useFixedClock();
+    const client = new Client();
+    const email = await register(client);
+    for (let i = 0; i < 5; i++) expect((await login(client, email)).status).toBe(200);
+    expect(codesTo(email)).toBe(5);
+    const sixth = await login(client, email);
+    expect(sixth.status).toBe(429);
+    expect(await sixth.json()).toEqual({ detail: "Slow down - try again in a little while." });
+    expect(codesTo(email)).toBe(5);
+    // A wrong password still answers as it always did.
+    const wrong = await client.call("/v1/auth/login", {
+      json: { email, password: "not-the-password-at-all" },
+    });
+    expect(wrong.status).toBe(401);
+  });
+
+  it("and toward the account's daily cap on mailed codes", async () => {
+    const clock = useFixedClock();
+    const client = new Client();
+    const email = await register(client);
+    for (let hour = 0; hour < 2; hour++) {
+      for (let i = 0; i < 5; i++) expect((await login(client, email)).status).toBe(200);
+      clock.advance(3_600_000);
+    }
+    expect(codesTo(email)).toBe(10);
+    const over = await login(client, email);
+    expect(over.status, await over.clone().text()).toBe(429);
+    expect(await over.json()).toEqual({ detail: "Slow down - try again in a little while." });
+    expect(codesTo(email)).toBe(10);
   });
 });

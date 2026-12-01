@@ -106,20 +106,19 @@ function checkAmpersands(decodedFrom: string): void {
 
 const NO_ATTRS: ReadonlyMap<string, string> = new Map();
 
+const isNameChar = (c: number) =>
+  (c >= 0x61 && c <= 0x7a) ||
+  (c >= 0x41 && c <= 0x5a) ||
+  (c >= 0x30 && c <= 0x3a) ||
+  c === 0x5f ||
+  c === 0x2d ||
+  c === 0x2e;
+const isSpace = (c: number) => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
+
 /** True for a name of ASCII letters, digits, `:`, `_`, `-` and `.` only: a whole tag body without attributes. */
 function plainName(text: string): boolean {
   if (text.length === 0) return false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    const ok =
-      (c >= 0x61 && c <= 0x7a) ||
-      (c >= 0x41 && c <= 0x5a) ||
-      (c >= 0x30 && c <= 0x3a) ||
-      c === 0x5f ||
-      c === 0x2d ||
-      c === 0x2e;
-    if (!ok) return false;
-  }
+  for (let i = 0; i < text.length; i++) if (!isNameChar(text.charCodeAt(i))) return false;
   return true;
 }
 
@@ -128,6 +127,44 @@ const ATTRIBUTE = /\s+([^\s=]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
 /** Only whitespace from `lastIndex` to the end. */
 const BLANK_TO_END = /\s*$/y;
 
+/**
+ * `name a="1" b='2'` with `plainName` names, ASCII whitespace and quoted values without `<`, read by hand: what
+ * `parseTag`'s patterns read from it, checked and decoded by the same functions. Null for anything else, which the
+ * patterns then read (or refuse) as before.
+ */
+function simpleAttributes(text: string): { name: string; attrs: ReadonlyMap<string, string> } | null {
+  const n = text.length;
+  let k = 0;
+  while (k < n && isNameChar(text.charCodeAt(k))) k++;
+  if (k === 0 || k === n || !isSpace(text.charCodeAt(k))) return null;
+  const name = text.slice(0, k);
+  const attrs = new Map<string, string>();
+  for (;;) {
+    let ws = k;
+    while (ws < n && isSpace(text.charCodeAt(ws))) ws++;
+    if (ws === n) return { name, attrs };
+    if (ws === k) return null; // attributes are separated by whitespace
+    const from = ws;
+    while (ws < n && isNameChar(text.charCodeAt(ws))) ws++;
+    if (ws === from) return null;
+    const attr = text.slice(from, ws);
+    while (ws < n && isSpace(text.charCodeAt(ws))) ws++;
+    if (text.charCodeAt(ws) !== 0x3d /* = */) return null;
+    ws++;
+    while (ws < n && isSpace(text.charCodeAt(ws))) ws++;
+    const quote = text.charCodeAt(ws);
+    if (quote !== 0x22 && quote !== 0x27) return null;
+    const close = text.indexOf(quote === 0x22 ? '"' : "'", ws + 1);
+    if (close === -1) return null;
+    const raw = text.slice(ws + 1, close);
+    if (raw.includes("<")) return null;
+    checkAmpersands(raw);
+    if (attrs.has(attr)) throw unreadable();
+    attrs.set(attr, decodeEntities(raw));
+    k = close + 1;
+  }
+}
+
 /** Parses `<name attr="v" ...>` contents (without the angle brackets). */
 function parseTag(body: string): { name: string; attrs: ReadonlyMap<string, string>; selfClosing: boolean } {
   let text = body;
@@ -135,6 +172,8 @@ function parseTag(body: string): { name: string; attrs: ReadonlyMap<string, stri
   if (selfClosing) text = text.slice(0, -1);
   // Most tags are a bare name (`ele`, `ns3:hr`): what the general path below would make of them.
   if (plainName(text)) return { name: text, attrs: NO_ATTRS, selfClosing };
+  const simple = simpleAttributes(text);
+  if (simple !== null) return { ...simple, selfClosing };
   const m = TAG_NAME.exec(text);
   if (!m?.[1]) throw unreadable();
   const name = m[1];
@@ -214,6 +253,11 @@ export class GpxReader {
         i = end;
         continue;
       }
+      const bare = this.bareTag(text, i, out);
+      if (bare !== -1) {
+        i = bare;
+        continue;
+      }
       const end = tokenEndText(text, i);
       if (end === -1) throw unreadable(); // a token cut off by the end of the file
       this.tokenText(text, i, end, out);
@@ -221,6 +265,41 @@ export class GpxReader {
     }
     if (!s.sawRoot || !s.rootClosed) throw unreadable();
     return out;
+  }
+
+  /**
+   * `<name>`, `<name/>` or `</name>` whose name is all `plainName` characters, read in one pass: the same open
+   * and close as `tokenText` would make of it. Returns the index past it, or -1 for any other token (attributes,
+   * comments, odd names), which the general path reads.
+   */
+  private bareTag(text: string, i: number, out: GpxTrack[]): number {
+    const closing = text.charCodeAt(i + 1) === 0x2f;
+    const start = closing ? i + 2 : i + 1;
+    let colon = -1;
+    let k = start;
+    for (;;) {
+      const c = text.charCodeAt(k);
+      if ((c >= 0x61 && c <= 0x7a) || (c >= 0x41 && c <= 0x5a) || (c >= 0x30 && c <= 0x39)) k++;
+      else if (c === 0x3a) {
+        if (colon === -1) colon = k;
+        k++;
+      } else if (c === 0x5f || c === 0x2d || c === 0x2e) k++;
+      else break;
+    }
+    if (k === start) return -1;
+    const local = text.slice(colon === -1 ? start : colon + 1, k);
+    const c = text.charCodeAt(k);
+    if (c === GT) {
+      if (closing) this.close(local, out);
+      else this.open(local, NO_ATTRS);
+      return k + 1;
+    }
+    if (!closing && c === 0x2f && text.charCodeAt(k + 1) === GT) {
+      this.open(local, NO_ATTRS);
+      this.close(local, out);
+      return k + 2;
+    }
+    return -1;
   }
 
   /** `text` for decoded text. Bytes EF, BB and BF before the root are U+FEFB, U+FEFF, U+FFFB and U+FFFF here. */

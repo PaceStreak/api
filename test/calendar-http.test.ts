@@ -3,10 +3,10 @@
  * backdate and 10-minute future limits, the calendar feed's planned days, and the date the deletion notice names.
  */
 import { describe, expect, it } from "vitest";
-import { localDate } from "../src/lib/time.ts";
+import { localDate, pyWeekday } from "../src/lib/time.ts";
 import { login } from "./fixtures/auth.ts";
 import { useFixedClock } from "./fixtures/clock.ts";
-import { person } from "./fixtures/game.ts";
+import { person, setProfile } from "./fixtures/game.ts";
 import { api, jsonOf } from "./fixtures/http.ts";
 import type { Json } from "./fixtures/training.ts";
 
@@ -109,5 +109,30 @@ describe("the backdate and future limits", () => {
     });
     expect(res.status, await res.clone().text()).toBe(status);
     if (status === 200) expect((await jsonOf<Json>(res)).workout.local_date).toBe(localDate(startedAt, tz));
+  });
+});
+
+describe("the calendar feed's planned training days", () => {
+  it.each([
+    [0b0000100, "WE"],
+    [0b1000000, "SU"],
+    [0b0101010, "TU,TH,SA"],
+    [0b0000001, "MO"],
+  ])("training_days %i: the recurrence starts on a planned day (%s)", async (mask, byday) => {
+    useFixedClock(Date.UTC(2026, 11, 31, 12));
+    const me = await person({ timezone: "Pacific/Kiritimati" });
+    await setProfile(me.userId, { trainingDays: mask });
+    const created = await api("/v1/me/calendar", { token: me.token, method: "POST" });
+    expect(created.status).toBe(201);
+    const feed = await (await api(new URL((await jsonOf<{ url: string }>(created)).url).pathname)).text();
+    const event = feed.split("BEGIN:VEVENT").find((e) => e.includes("UID:planned-training@"));
+    expect(event).toContain(`RRULE:FREQ=WEEKLY;BYDAY=${byday}`);
+    // RFC 5545 §3.8.5.3: DTSTART is itself an instance, so it must be one of the planned days.
+    const start = /DTSTART;VALUE=DATE:(\d{4})(\d{2})(\d{2})/.exec(event ?? "");
+    expect(start).not.toBeNull();
+    const day = `${start?.[1]}-${start?.[2]}-${start?.[3]}`;
+    expect(byday.split(",")).toContain(["MO", "TU", "WE", "TH", "FR", "SA", "SU"][pyWeekday(day)]);
+    // Within the current week (Monday 2026-12-28 in Kiritimati, already 1 January there).
+    expect(day >= "2026-12-28" && day <= "2027-01-03").toBe(true);
   });
 });

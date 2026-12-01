@@ -130,6 +130,34 @@ describe("queued workout file imports", () => {
     });
   }, 120_000);
 
+  it("a last slice redelivered after its write committed still queues the rebuild", async () => {
+    const { db } = testDb();
+    const user = await seedUser(db);
+    const queue = recordingQueue();
+    const ctx = queuedCtx(queue);
+    const res = (await importFile(
+      ctx,
+      authedBatch(ctx.db, user),
+      request("runs.csv", activityCsv(2 * WRITE_SESSIONS + 100)),
+    )) as Json;
+    const jobId = res.job_id as string;
+    // The parse and the first two slices.
+    for (let i = 0; i < 3; i++) await fileImportSlice(queuedCtx(queue), jobId);
+    // The last slice commits, then the queue refuses the rebuild: the message throws and is retried.
+    const flaky: RecordingQueue = {
+      ...recordingQueue(),
+      async sendBatch() {
+        throw new Error("queue unavailable");
+      },
+    };
+    await expect(fileImportSlice(queuedCtx(flaky), jobId)).rejects.toThrow("queue unavailable");
+    expect((await db.select().from(importJobs).where(eq(importJobs.id, jobId)))[0]?.status).toBe("done");
+    // The retry finds the job done; the sessions it wrote must still reach the streak and the records.
+    const retry = recordingQueue();
+    await fileImportSlice(queuedCtx(retry), jobId);
+    expect(retry.messages).toContainEqual({ type: "recompute", userId: user.userId, full: true });
+  });
+
   it("a large Strong export creates its custom exercises once across slices", async () => {
     const { db } = testDb();
     const user = await seedUser(db);

@@ -367,7 +367,16 @@ function jobBatch(ctx: Ctx, userId: string): Batch {
 export async function fileImportSlice(ctx: Ctx, jobId: string): Promise<void> {
   const [jobs] = await runBatch(ctx.db, [repo.fileImportJob(ctx.db, jobId)] as const);
   const job = jobs[0];
-  if (job === undefined || (job.status !== "queued" && job.status !== "running")) return;
+  if (job === undefined) return;
+  if (job.status === "done") {
+    // A message delivered again after the last slice committed: what follows that commit (the rebuild, the staged
+    // objects' removal) may never have run, and both are safe to repeat. The note is left to the delivery sweep.
+    const result = (job.counts as { result?: { imported?: number } } | null)?.result;
+    if ((result?.imported ?? 0) > 0) await enqueueRebuild(ctx, job.userId);
+    await ctx.env.STAGING.delete([job.objectKey, parsedKey(job.objectKey)]);
+    return;
+  }
+  if (job.status !== "queued" && job.status !== "running") return;
   const state = job.state as unknown as FileJobState;
   const now = ctx.clock.now();
   // The note's id is fixed up front, so it can be delivered after a batch whose results are not returned here.

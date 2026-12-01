@@ -190,7 +190,10 @@ export function computeChain(
   let start = earliest ?? currentWeek;
   if (start < floor) start = floor;
 
-  const wagers = opts.wagers ?? new Map<string, number>();
+  // A wager also names its week by the first day; after a change of week start it rides with the week holding most
+  // of its days, as a repair does, so the setting cannot strand a wager that was kept.
+  const wagers = new Map<string, number>();
+  for (const [w, days] of opts.wagers ?? []) wagers.set(weekStart(addDays(w, 3), weekStartsOn), days);
   const cells: WeekCell[] = [];
   const milestones: [number, string][] = [];
   const wagersWon: string[] = [];

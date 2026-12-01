@@ -1,6 +1,13 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { type FitMessage, FitReader, type FitState, fitCrc, parseFit } from "../../src/heavy/fit.ts";
+import {
+  type FitMessage,
+  FitReader,
+  type FitState,
+  fitCrc,
+  fitCrcNibbles,
+  parseFit,
+} from "../../src/heavy/fit.ts";
 import { cutsFor, feedSliced } from "./helpers.ts";
 
 /** A tiny FIT encoder for fixtures: the importer's messages plus the awkward parts of the format. */
@@ -347,6 +354,15 @@ describe("fit reader", () => {
     const { messages, error } = parseFit(w.bytes());
     expect(error).toBe("undefined local message");
     expect(messages).toHaveLength(1);
+  });
+
+  it("the byte-wise CRC table agrees with the SDK's nibble-wise CRC (property)", () => {
+    fc.assert(
+      fc.property(fc.uint8Array({ maxLength: 600 }), fc.integer({ min: 0, max: 0xffff }), (bytes, start) => {
+        expect(fitCrc(bytes, start)).toBe(fitCrcNibbles(bytes, start));
+      }),
+      { numRuns: 500 },
+    );
   });
 
   it("reads chained files", () => {

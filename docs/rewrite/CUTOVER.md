@@ -594,13 +594,19 @@ nothing; fix the query.
 Workers Logs `exceededCpu`. On Workers Free the limit is 10 ms a request and a
 queue message, and `wrangler.jsonc` has no `limits` (Free refuses `cpu_ms`); on
 Paid it is `limits.cpu_ms`. Normal requests use milliseconds, PBKDF2 sign-in
-about 25 ms. Imports are the other known overrun (measured on local workerd):
-- GPX and FIT parse at about 100 ms per MiB, CSV several times that.
+about 25 ms. Imports are the other known overrun (measured on local workerd
+with `BENCH=1 pnpm vitest run test/bench/readers.bench.ts`, after the
+2026-12 reader rewrite):
+- GPX and FIT parse at about 20 ms per MiB: a one-hour run (200 to 400 KiB
+  of GPX) in 4 to 8 ms, a 100 KiB FIT in about 2 ms. CSV takes about
+  25 ms per MiB, 50 when its times are naive and placed in the profile's
+  zone (two Intl calls a row). Habit CSVs take 30 to 60 ms per MiB.
 - A workout file over 256 KiB and an account file over 256 KiB go to the
   queue (`file-import`, `import-slice`). The request only stages them.
-- A queued workout file is still parsed in one message.
+- A queued workout file is still parsed in one message, so past about
+  450 KiB of GPX or FIT (about 200 KiB of zoned CSV) that message overruns.
 - A habit file (up to 5 MiB) is parsed in the request, because the app
-  previews it before writing.
+  previews it before writing: past about 200 KiB it overruns.
 
 If these show up on Free, the remedy is Workers Paid or faster readers in
 `src/heavy`, never fewer PBKDF2 iterations.

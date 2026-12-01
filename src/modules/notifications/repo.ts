@@ -14,6 +14,15 @@ import {
 
 // ---- inbox ------------------------------------------------------------------------------------------------
 
+/**
+ * Notes from someone with a block either way with the reader stay out of the inbox and its count: a block hides
+ * the other person everywhere, and a note's title carries their name. They come back if the block is lifted.
+ */
+const visibleActor = (reader: string) =>
+  sql`(${notifications.actorId} IS NULL OR NOT EXISTS (SELECT 1 FROM blocks b
+    WHERE (b.blocker_id = ${reader} AND b.blocked_id = ${notifications.actorId})
+      OR (b.blocker_id = ${notifications.actorId} AND b.blocked_id = ${reader})))`;
+
 /** Newest first on `(created_at, id)`, so notes made in the same millisecond page without one being skipped. */
 export const inbox = (
   db: Db,
@@ -43,6 +52,7 @@ export const inbox = (
     .where(
       and(
         eq(notifications.userId, userId),
+        visibleActor(userId),
         before === null
           ? undefined
           : before.id === null
@@ -57,7 +67,7 @@ export const unreadCount = (db: Db, userId: string) =>
   db
     .select({ n: count() })
     .from(notifications)
-    .where(and(eq(notifications.userId, userId), isNull(notifications.readAt)));
+    .where(and(eq(notifications.userId, userId), isNull(notifications.readAt), visibleActor(userId)));
 
 export const markRead = (db: Db, userId: string, ids: readonly string[] | null, now: number) =>
   db

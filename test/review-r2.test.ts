@@ -266,3 +266,56 @@ describe("buddy nudges", () => {
     }
   });
 });
+
+describe("blocks", () => {
+  it("keep group announcements from, and their notices to, anyone with a block either way with the author", async () => {
+    const owner = await person();
+    const blocked = await person();
+    const blocker = await person();
+    const friend = await person();
+    const g = await ok(await api("/v1/groups", { token: owner.token, json: { name: "Crew" } }));
+    for (const p of [blocked, blocker, friend])
+      await ok(await api("/v1/groups/join", { token: p.token, json: { code: g.invite_code } }));
+    await api(`/v1/people/${blocked.handle}/block`, { method: "POST", token: owner.token });
+    await api(`/v1/people/${owner.handle}/block`, { method: "POST", token: blocker.token });
+    await ok(
+      await api(`/v1/groups/${g.id}/announcements`, {
+        token: owner.token,
+        json: { body: "Hill repeats Sunday" },
+      }),
+    );
+    const seen = async (token: string) =>
+      (await ok(await api(`/v1/groups/${g.id}/announcements`, { token }))).map((a: Json) => a.body);
+    const noticed = async (token: string) =>
+      (await ok(await api("/v1/notifications", { token }))).items.filter(
+        (n: Json) => n.kind === "group_announcement",
+      ).length;
+    expect(await seen(friend.token)).toEqual(["Hill repeats Sunday"]);
+    expect(await noticed(friend.token)).toBe(1);
+    for (const p of [blocked, blocker]) {
+      expect(await seen(p.token)).toEqual([]);
+      expect(await noticed(p.token)).toBe(0);
+    }
+  });
+
+  it("hide inbox notes whose actor has a block either way with the reader", async () => {
+    const me = await person();
+    const fan = await person();
+    const other = await person();
+    await api(`/v1/people/${me.handle}/follow`, { method: "POST", token: fan.token });
+    await api(`/v1/people/${me.handle}/follow`, { method: "POST", token: other.token });
+    const actors = async () =>
+      (await ok(await api("/v1/notifications", { token: me.token }))).items
+        .map((n: Json) => n.actor?.handle)
+        .filter((h: string | undefined) => h !== undefined)
+        .sort();
+    expect(await actors()).toEqual([fan.handle, other.handle].sort());
+    const unreadBefore = (await ok(await api("/v1/notifications/unread-count", { token: me.token }))).unread;
+
+    await api(`/v1/people/${fan.handle}/block`, { method: "POST", token: me.token }); // I block them
+    await api(`/v1/people/${me.handle}/block`, { method: "POST", token: other.token }); // they block me
+    expect(await actors()).toEqual([]);
+    const unread = (await ok(await api("/v1/notifications/unread-count", { token: me.token }))).unread;
+    expect(unread).toBe(unreadBefore - 2);
+  });
+});

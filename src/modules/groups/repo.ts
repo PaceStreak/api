@@ -155,12 +155,18 @@ export const streakRows = (db: Db, groupId: string, year: number) =>
       WHERE gm.group_id = ${groupId} AND ${socialOk("p", year)}`,
   );
 
-/** Everyone else in the group (announcement recipients). */
+/** Everyone else in the group without a block either way with `me` (announcement recipients). */
 export const otherMembers = (db: Db, groupId: string, me: string) =>
   db
     .select({ userId: groupMembers.userId })
     .from(groupMembers)
-    .where(and(eq(groupMembers.groupId, groupId), ne(groupMembers.userId, me)));
+    .where(
+      and(
+        eq(groupMembers.groupId, groupId),
+        ne(groupMembers.userId, me),
+        notBlocked(me, sql`${groupMembers.userId}`),
+      ),
+    );
 
 // ---- coaching -------------------------------------------------------------------------------------------------
 
@@ -463,13 +469,18 @@ export const markResolved = (db: Db, id: string, now: number) =>
 
 // ---- announcements --------------------------------------------------------------------------------------------
 
-export const listAnnouncements = (db: Db, groupId: string) =>
+/**
+ * The group's announcements the viewer may read: none by an author with a block either way with them. The author's
+ * card is left out (null) when they are no longer social (suspended, leaving, deactivated).
+ */
+export const listAnnouncements = (db: Db, viewer: string, groupId: string, year: number) =>
   db.all<
     PersonRow & { id: string; body: string; pinned: number; created_at: number; author_id: string | null }
   >(
     sql`SELECT a.id, a.body, a.pinned, a.created_at, a.author_id, ${personCols("p", null)}
-      FROM group_announcements a LEFT JOIN profiles p ON p.user_id = a.author_id
+      FROM group_announcements a LEFT JOIN profiles p ON p.user_id = a.author_id AND ${socialOk("p", year)}
       WHERE a.group_id = ${groupId}
+        AND (a.author_id IS NULL OR ${notBlocked(viewer, sql`a.author_id`)})
       ORDER BY a.pinned DESC, a.created_at DESC, a.id DESC LIMIT 30`,
   );
 
@@ -564,7 +575,7 @@ const cases: Case[] = [
     scanOk: "json_each over the challenge's own participants; each probes uq_challenge_participant",
   },
   { name: "groups.markResolved", build: (db) => markResolved(db, G, 0) },
-  { name: "groups.listAnnouncements", build: (db) => listAnnouncements(db, G) },
+  { name: "groups.listAnnouncements", build: (db) => listAnnouncements(db, U, G, 2026) },
   { name: "groups.unpinAll", build: (db) => unpinAll(db, G, 0) },
   { name: "groups.deleteAnnouncement", build: (db) => deleteAnnouncement(db, G, U) },
 ];

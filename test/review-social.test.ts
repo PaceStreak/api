@@ -109,3 +109,58 @@ describe("buddies who are leaving", () => {
     expect((await post(a.token, `/v1/buddies/${pair.id}/end`)).status).toBe(204);
   });
 });
+
+describe("habit pauses", () => {
+  it("resuming after a pause already ended leaves its end where it was", async () => {
+    const { token } = await person();
+    const t = today();
+    const h = await ok(await post(token, "/v1/habits", { name: "Read" }));
+    await ok(await call(token, "PUT", `/v1/habits/${h.id}/days/${addDays(t, -12)}`, { amount: 1 }));
+    const paused = await ok(
+      await post(token, `/v1/habits/${h.id}/pause`, { start: addDays(t, -10), until: addDays(t, -5) }),
+    );
+    expect([paused.paused_from, paused.paused_until, paused.paused]).toEqual([
+      addDays(t, -10),
+      addDays(t, -5),
+      false,
+    ]);
+    const resumed = await ok(await post(token, `/v1/habits/${h.id}/resume`));
+    // Before the fix the ended pause was stretched to yesterday, sheltering days that were never paused.
+    expect([resumed.paused_from, resumed.paused_until]).toEqual([addDays(t, -10), addDays(t, -5)]);
+  });
+
+  it("resuming a running pause still ends it yesterday", async () => {
+    const { token } = await person();
+    const t = today();
+    const h = await ok(await post(token, "/v1/habits", { name: "Walk" }));
+    await ok(await call(token, "PUT", `/v1/habits/${h.id}/days/${addDays(t, -12)}`, { amount: 1 }));
+    await ok(await post(token, `/v1/habits/${h.id}/pause`, { start: addDays(t, -3) }));
+    const resumed = await ok(await post(token, `/v1/habits/${h.id}/resume`));
+    expect([resumed.paused_from, resumed.paused_until, resumed.paused]).toEqual([
+      addDays(t, -3),
+      addDays(t, -1),
+      false,
+    ]);
+  });
+});
+
+describe("habit import", () => {
+  it("two columns with the same name (any case) make one habit, not two", async () => {
+    const { token } = await person();
+    const t = today();
+    const y = addDays(t, -1);
+    const csv = `Date,Read,read\n${y},1,0\n${t},0,1\n`;
+    const form = new FormData();
+    form.append("file", new Blob([csv], { type: "text/csv" }), "habits.csv");
+    const res = await SELF.fetch(`${BASE}/v1/habits/import`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "CF-Connecting-IP": randomIp() },
+      body: form,
+    });
+    const out = await ok(res);
+    expect(out.imported_days).toBe(2);
+    const list = (await ok(await api("/v1/habits", { token }))) as Json[];
+    expect(list.map((h) => h.name)).toEqual(["Read"]);
+    expect(list[0].recent.filter((r: Json) => r.amount > 0).map((r: Json) => r.date)).toEqual([y, t]);
+  });
+});

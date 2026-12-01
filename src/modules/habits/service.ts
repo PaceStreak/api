@@ -471,7 +471,11 @@ export async function resume(ctx: Ctx, authed: AuthedBatch, habitId: string) {
       if (h.pausedFrom >= st.today) {
         h.pausedFrom = null;
         h.pausedUntil = null;
-      } else h.pausedUntil = addDays(st.today, -1);
+      } else if (h.pausedUntil === null || h.pausedUntil >= st.today) {
+        // Only a pause still running ends yesterday; one that already ended keeps its end, or resuming would
+        // shelter days that were never paused.
+        h.pausedUntil = addDays(st.today, -1);
+      }
     }
     return {
       stmts: [
@@ -722,17 +726,22 @@ interface Preview {
 function importPlan(st: State, parsed: readonly ImportedHabit[]) {
   const live = st.habits.filter((h) => h.archivedAt === null);
   const byName = new Map(live.map((h) => [casefold(h.name), h]));
-  const fresh = parsed.filter((p) => !byName.has(casefold(p.name)));
-  if (live.length + fresh.length > MAX_HABITS)
+  // Two columns whose names differ only in case are one habit: the second merges into the first.
+  const fresh = new Set(parsed.map((p) => casefold(p.name)).filter((k) => !byName.has(k)));
+  if (live.length + fresh.size > MAX_HABITS)
     throw conflict(`That would make more than ${MAX_HABITS} habits. Archive some first.`);
+  const named = new Set<string>();
   const preview: Preview[] = parsed.map((p) => {
     const days = [...p.days.keys()].filter((d) => d <= st.today).sort();
+    const key = casefold(p.name);
+    const merge = byName.has(key) || named.has(key);
+    if (days.length > 0) named.add(key);
     return {
       name: p.name,
       days: days.length,
       first: days[0] ?? null,
       last: days[days.length - 1] ?? null,
-      merge: byName.has(casefold(p.name)),
+      merge,
     };
   });
   return { live, byName, preview };
@@ -779,6 +788,7 @@ export async function importHabits(
       let h = byName.get(casefold(p.name));
       if (h === undefined) {
         const last = sorted[sorted.length - 1] as string;
+        // Registered below, so a second column of the same name (any case) merges into this habit.
         const weeks = Math.max(1, (daysBetween(first, last) + 1) / 7);
         h = {
           id: uuid7(now),
@@ -810,6 +820,7 @@ export async function importHabits(
         };
         st.habits.push(h);
         created.push(h);
+        byName.set(casefold(p.name), h);
       } else if (first < h.startedOn) {
         h.startedOn = first;
         starts.push({ id: h.id, day: first });

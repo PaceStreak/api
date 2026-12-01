@@ -320,19 +320,19 @@ function plan(ctx: Ctx, authed: AuthedBatch, l: Loaded, ops: readonly Op[], seqO
     const cur = l.state.get(o.id);
     if (cur === undefined) throw new Error("op id missing from the read");
     if (o.op === "delete") {
+      const at = Math.min(o.at, now + FUTURE_TOLERANCE_MS);
       const row = cur.row;
       // A delete ties with a put at the same instant and wins; but a delete the row already carries (an outbox
       // retry after a lost response) changes nothing, so it writes nothing.
       const stale =
-        row !== null &&
-        (row.clientUpdatedAt > o.at || (row.deletedAt !== null && row.clientUpdatedAt === o.at));
+        row !== null && (row.clientUpdatedAt > at || (row.deletedAt !== null && row.clientUpdatedAt === at));
       if (row === null || cur.foreign || stale) {
         out.results.push({ id: o.id, ok: true, applied: false });
         continue;
       }
       if (row.deletedAt === null) cur.newlyDeleted = true;
       // A later delete of a deleted row only moves the LWW clock; when it was deleted stays as it was.
-      cur.row = { ...row, deletedAt: row.deletedAt ?? now, clientUpdatedAt: o.at, updatedAt: now };
+      cur.row = { ...row, deletedAt: row.deletedAt ?? now, clientUpdatedAt: at, updatedAt: now };
       cur.offset = ++out.applied;
       out.results.push({ id: o.id, ok: true, applied: true });
       continue;
@@ -352,8 +352,12 @@ function plan(ctx: Ctx, authed: AuthedBatch, l: Loaded, ops: readonly Op[], seqO
       });
       continue;
     }
+    // A device clock far ahead of the server would otherwise stamp the row in the future, and every edit from a
+    // device on time would lose to it until that moment came. The last-write-wins clock runs at most the future
+    // tolerance ahead of the server's (small skews keep their exact stamp, so an outbox retry still matches it).
+    const clientAt = Math.min(body.client_updated_at, now + FUTURE_TOLERANCE_MS);
     const before = cur.row;
-    if (before !== null && before.clientUpdatedAt >= body.client_updated_at) {
+    if (before !== null && before.clientUpdatedAt >= clientAt) {
       // An older edit arriving late (an offline queue flushing after a newer change): keep the newer one.
       const snap = { row: before, sets: cur.sets, offset: cur.offset };
       out.results.push({
@@ -399,7 +403,7 @@ function plan(ctx: Ctx, authed: AuthedBatch, l: Loaded, ops: readonly Op[], seqO
       gymId: body.gym_id !== null && l.gymOk.has(body.gym_id) ? body.gym_id : null,
       // An imported row edited in the app stays "import".
       source: before?.source ?? "app",
-      clientUpdatedAt: body.client_updated_at,
+      clientUpdatedAt: clientAt,
       deletedAt: null,
       seq: 0,
     };

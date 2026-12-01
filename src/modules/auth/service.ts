@@ -615,7 +615,10 @@ export async function changePassword(
   body: { current_password: string; new_password: string },
   meta: Meta,
 ): Promise<TokenPair> {
-  const [, rows] = await authed.read(repo.userById(ctx.db, authed.userId));
+  // The counter rides in the read, so an account over its daily cap is refused before any hashing.
+  const limit = perUser(ctx.db, BUCKETS.passwordChange, authed.userId, ctx.clock.now());
+  const [, counter, rows] = await authed.read(limit.counter, repo.userById(ctx.db, authed.userId));
+  limit.check(counter);
   const u = rows[0];
   if (u === undefined || !(await verifyPassword(u.hashedPassword, body.current_password, ctx.cfg.pepper))) {
     throw unauthorized("Current password is incorrect");

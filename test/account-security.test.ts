@@ -5,7 +5,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 import { auditLog, trustedDevices } from "../src/db/schema/index.ts";
 import { signupAs } from "./fixtures/admin.ts";
-import { Client, loginResponse, PASSWORD, register, signup } from "./fixtures/auth.ts";
+import { Client, loginResponse, PASSWORD, register, sent, signup } from "./fixtures/auth.ts";
 import { testDb, uniqueEmail } from "./fixtures/db.ts";
 import { api, jsonOf } from "./fixtures/http.ts";
 
@@ -55,5 +55,30 @@ describe("admin merge", () => {
     expect(login.status).toBe(200);
     expect(await jsonOf(login)).toMatchObject({ mfa_required: true, method: "email" });
     expect(await db.select().from(trustedDevices).where(eq(trustedDevices.userId, neu.userId))).toEqual([]);
+  });
+});
+
+describe("change-password", () => {
+  it("is capped per account, so a loop cannot spend the day's mail budget on notices", async () => {
+    const { client, token: first, email } = await signup();
+    const notices = () =>
+      sent.filter((m) => m.includes(`to=${email} `) && m.includes("password was changed")).length;
+    let token = first;
+    let current = PASSWORD;
+    const statuses: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const next = `${PASSWORD}-${i}`;
+      const res = await client.call("/v1/auth/change-password", {
+        json: { current_password: current, new_password: next },
+        token,
+      });
+      statuses.push(res.status);
+      if (res.status !== 200) continue;
+      token = (await jsonOf<{ access_token: string }>(res)).access_token;
+      current = next;
+    }
+    expect(statuses.slice(0, 10)).toEqual(Array(10).fill(200));
+    expect(statuses.slice(10)).toEqual([429, 429]);
+    expect(notices()).toBe(10);
   });
 });

@@ -113,6 +113,10 @@ export const BUCKETS = {
   // per account. Over either, the route answers exactly as usual and sends nothing (src/modules/auth/service.ts).
   codeMailRecipient: { bucket: "code-mail-to", limit: 5, windowSec: 3600 },
   codeMailAccount: { bucket: "code-mail-account", limit: 10, windowSec: 86400 },
+  // Every password change mails a security notice from the codes' share of the daily budget, and a change hands
+  // back fresh tokens, so without a cap one account could loop it and leave no mail for anyone's sign-in code.
+  // Wrong current passwords count too, which also bounds guessing with a stolen access token.
+  passwordChange: { bucket: "password-change", limit: 10, windowSec: 86400 },
 } as const satisfies Record<string, Bucket>;
 
 export interface CounterPlan<S> {

@@ -283,6 +283,12 @@ interface FileJobState extends UploadOptions {
 
 const parsedKey = (objectKey: string) => `${objectKey}.parsed`;
 
+/**
+ * Every staging object an import job can own: the upload, and a file import's parsed copy, which exists from the
+ * parse step until the job finishes. Retention and account purge delete both.
+ */
+export const importStagedKeys = (objectKey: string) => [objectKey, parsedKey(objectKey)];
+
 /** Stages a large file and answers at once: zero counts, `queued`, and the job to ask about. */
 async function queueImport(ctx: Ctx, authed: AuthedBatch, bytes: Uint8Array, opts: UploadOptions) {
   // Refuse what the first bytes already rule out, as the inline path would.

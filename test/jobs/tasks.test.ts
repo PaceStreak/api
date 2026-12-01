@@ -199,6 +199,33 @@ describe("purge", () => {
     // Idempotent: a redelivered message finds nothing left to do.
     expect(await purgeAccounts(jobCtx(), [due.userId])).toBe(0);
   });
+
+  it("also deletes a file import's parsed copy, which a job still in flight leaves in staging", async () => {
+    const { db } = testDb();
+    const due = await seedUser(db);
+    const now = Date.now();
+    await db
+      .update(profiles)
+      .set({ deletionScheduledAt: now - DAY })
+      .where(eq(profiles.userId, due.userId));
+    const stagedKey = `imports/${uuid7(now)}`;
+    // A queued activity import between its parse and write steps: the upload and its parsed sessions.
+    await env.STAGING.put(stagedKey, "gpx");
+    await env.STAGING.put(`${stagedKey}.parsed`, '{"sessions":[]}');
+    await db.insert(importJobs).values({
+      id: uuid7(now),
+      userId: due.userId,
+      kind: "activity",
+      objectKey: stagedKey,
+      size: 3,
+      status: "running",
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(await purgeAccounts(jobCtx(), [due.userId])).toBe(1);
+    expect(await env.STAGING.head(stagedKey)).toBeNull();
+    expect(await env.STAGING.head(`${stagedKey}.parsed`)).toBeNull();
+  });
 });
 
 describe("housekeeping", () => {
@@ -242,10 +269,11 @@ describe("housekeeping", () => {
     const oldJob = uuid7(now);
     const stagedKey = `imports/${oldJob}`;
     await env.STAGING.put(stagedKey, "z");
+    await env.STAGING.put(`${stagedKey}.parsed`, "{}");
     await db.insert(importJobs).values({
       id: oldJob,
       userId: u.userId,
-      kind: "account",
+      kind: "activity",
       objectKey: stagedKey,
       size: 1,
       createdAt: now - 8 * DAY,
@@ -270,6 +298,7 @@ describe("housekeeping", () => {
     expect(await db.select().from(sessions).where(eq(sessions.id, u.sessionId))).toHaveLength(1);
     expect(await db.select().from(importJobs).where(eq(importJobs.id, oldJob))).toEqual([]);
     expect(await env.STAGING.head(stagedKey)).toBeNull();
+    expect(await env.STAGING.head(`${stagedKey}.parsed`)).toBeNull();
   });
 });
 

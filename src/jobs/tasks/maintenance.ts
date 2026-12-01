@@ -9,6 +9,7 @@ import { deleteMany } from "../../lib/r2.ts";
 import { sweepExpiredChallenges } from "../../modules/auth/service.ts";
 import { dueChallenges, resolveChallenge } from "../../modules/groups/service.ts";
 import { sweepStmts } from "../../modules/ops/service.ts";
+import { importStagedKeys } from "../../modules/training/service.ts";
 import { purgeExpired } from "../../modules/trash/service.ts";
 import { chunk } from "../dispatch.ts";
 import type { SlicedJob } from "./common.ts";
@@ -64,6 +65,9 @@ export async function duePurgeIds(ctx: Ctx, now: number): Promise<string[]> {
 const stagedKeys = (rows: readonly { key: string | null; parts?: string[] }[]) =>
   rows.flatMap((r) => [...(r.key === null ? [] : [r.key]), ...(r.parts ?? [])]);
 
+/** An import job's upload and, for a file import, its parsed copy (the job row is the only pointer to either). */
+const importKeys = (rows: readonly { key: string }[]) => rows.flatMap((r) => importStagedKeys(r.key));
+
 /**
  * The `purge` consumer: one atomic batch collects the R2 keys of every account still due and deletes the users
  * (foreign keys cascade to every table keyed on them); then the photos and staged files go from R2, which the
@@ -85,7 +89,7 @@ export async function purgeAccounts(ctx: Ctx, userIds: readonly string[]): Promi
       ctx.env.PHOTOS,
       photos.map((p) => p.key),
     );
-    await deleteMany(ctx.env.STAGING, [...stagedKeys(imports), ...stagedKeys(exports)]);
+    await deleteMany(ctx.env.STAGING, [...importKeys(imports), ...stagedKeys(exports)]);
   }
   return purged;
 }
@@ -122,7 +126,7 @@ export async function housekeeping(ctx: Ctx): Promise<number> {
   await runBatch(ctx.db, stmts);
   await sweepExpiredChallenges(ctx);
   // Rows first, objects second: a failed R2 delete leaks an object, never a row pointing at nothing.
-  await deleteMany(ctx.env.STAGING, [...stagedKeys(imports), ...stagedKeys(exports)]);
+  await deleteMany(ctx.env.STAGING, [...importKeys(imports), ...stagedKeys(exports)]);
   return 0;
 }
 

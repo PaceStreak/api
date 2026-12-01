@@ -296,7 +296,7 @@
     "src/routes/MonthRecap.tsx:37"
   ],
   "GET /v1/me/records": [
-    "src/routes/log/WorkoutDetail.tsx:49",
+    "src/routes/log/WorkoutDetail.tsx:65",
     "src/routes/progress/Records.tsx:31"
   ],
   "GET /v1/me/records/history": [
@@ -409,8 +409,12 @@
   "GET /v1/weight-goal": [
     "src/routes/progress/Body.tsx:52"
   ],
+  "GET /v1/workouts/:param": [
+    "src/lib/queries.ts:196"
+  ],
   "GET /v1/workouts/changes": [
-    "src/lib/sync.ts:308"
+    "src/lib/queries.ts:168",
+    "src/lib/sync.ts:328"
   ],
   "GET /v1/workouts/import/:param": [
     "src/routes/settings/ActivityImport.tsx:48"
@@ -738,7 +742,7 @@
     "src/lib/undo.ts:57"
   ],
   "POST /v1/workouts/batch": [
-    "src/lib/sync.ts:217"
+    "src/lib/sync.ts:222"
   ],
   "POST /v1/workouts/import": [
     "src/routes/settings/ActivityImport.tsx:43"
@@ -751,7 +755,7 @@
   ],
   "PUT /v1/exercise-notes/:param": [
     "src/routes/library/ExerciseDetail.tsx:46",
-    "src/routes/log/LiveWorkout.tsx:674"
+    "src/routes/log/LiveWorkout.tsx:680"
   ],
   "PUT /v1/exercises/custom/:param": [
     "src/components/CustomExerciseForm.tsx:40"
@@ -766,7 +770,7 @@
     "src/routes/habits/HabitDetail.tsx:119"
   ],
   "PUT /v1/habits/:param/days/:param": [
-    "src/lib/habits.ts:115"
+    "src/lib/habits.ts:133"
   ],
   "PUT /v1/habits/order": [
     "src/components/HabitOrder.tsx:50"
@@ -779,7 +783,7 @@
   ],
   "PUT /v1/me/rest-days/:param": [
     "src/components/AdjustToday.tsx:42",
-    "src/routes/log/LogSheet.tsx:158"
+    "src/routes/log/LogSheet.tsx:163"
   ],
   "PUT /v1/notifications/preferences": [
     "src/routes/settings/Data.tsx:176",

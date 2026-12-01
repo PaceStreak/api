@@ -7,8 +7,20 @@
  * as `csv.DictReader` does. It works on bytes: every delimiter is ASCII, so a slice may end anywhere
  * (inside a quoted field, between `\r` and `\n`, inside a UTF-8 sequence) and the next slice resumes
  * from `reader.state`, which is plain JSON.
+ *
+ * A whole file is read by `parseCsv`, which decodes it once and scans the text (`scanText`): decoding each field
+ * on its own was most of an import's CPU. A file that is not valid UTF-8 as a whole goes through the byte reader,
+ * which decodes field by field and so answers exactly as before (a field may still be valid once its quotes are
+ * gone). Both readers give the same rows for the same bytes; the tests feed them the same files.
  */
-import { binaryToBytes, bytesToBinary, concatBytes, decodeUtf8, FormatError } from "./bytes.ts";
+import {
+  binaryToBytes,
+  bytesToBinary,
+  concatBytes,
+  decodeUtf8,
+  FormatError,
+  tryDecodeUtf8,
+} from "./bytes.ts";
 
 /** spec/training-a.md (importers.parse_csv). */
 export const CSV_NOT_UTF8 = "CSV files need to be UTF-8.";
@@ -57,6 +69,12 @@ const CR = 0x0d;
 const BOM = [0xef, 0xbb, 0xbf];
 const LF = 0x0a;
 
+function delimiterCode(opts: CsvOptions): number {
+  const d = opts.delimiter ?? ",";
+  if (d.length !== 1 || d.charCodeAt(0) > 0x7f) throw new Error("delimiter must be one ASCII character");
+  return d.charCodeAt(0);
+}
+
 export class CsvReader {
   state: CsvState;
   private readonly delim: number;
@@ -65,9 +83,7 @@ export class CsvReader {
 
   constructor(state: CsvState = initialCsvState(), opts: CsvOptions = {}) {
     this.state = structuredClone(state);
-    const d = opts.delimiter ?? ",";
-    if (d.length !== 1 || d.charCodeAt(0) > 0x7f) throw new Error("delimiter must be one ASCII character");
-    this.delim = d.charCodeAt(0);
+    this.delim = delimiterCode(opts);
     this.maxField = opts.maxFieldBytes ?? DEFAULT_MAX_FIELD;
     this.decode = opts.decode ?? ((b) => decodeUtf8(b, CSV_NOT_UTF8));
   }
@@ -234,8 +250,120 @@ function concatPending(parts: Uint8Array[], len: number): Uint8Array {
 
 /** Parses a whole CSV file. */
 export function parseCsv(bytes: Uint8Array, opts: CsvOptions = {}): string[][] {
+  if (opts.decode === undefined) {
+    const bom = bytes.length >= 3 && bytes[0] === BOM[0] && bytes[1] === BOM[1] && bytes[2] === BOM[2];
+    const text = tryDecodeUtf8(bom ? bytes.subarray(3) : bytes);
+    if (text !== null) return scanText(text, delimiterCode(opts), opts.maxFieldBytes ?? DEFAULT_MAX_FIELD);
+  }
   const r = new CsvReader(initialCsvState(), opts);
   return [...r.push(bytes), ...r.end()];
+}
+
+/**
+ * Parses CSV text exactly as `parseCsv` parses its UTF-8 encoding (a leading U+FEFF is the BOM it strips; a lone
+ * surrogate is U+FFFD, as the encoder writes it), without encoding and decoding it again.
+ */
+export function parseCsvText(text: string, opts: CsvOptions = {}): string[][] {
+  if (opts.decode !== undefined) return parseCsv(new TextEncoder().encode(text), opts);
+  let t = text.isWellFormed() ? text : text.toWellFormed();
+  if (t.charCodeAt(0) === 0xfeff) t = t.slice(1);
+  return scanText(t, delimiterCode(opts), opts.maxFieldBytes ?? DEFAULT_MAX_FIELD);
+}
+
+/** UTF-8 length of well-formed text. */
+function utf8Length(text: string): number {
+  let n = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+      n += 4;
+      i++;
+    } else n += 3;
+  }
+  return n;
+}
+
+/**
+ * The byte reader's state machine over decoded text, a field at a time: delimiters, quotes and line breaks are
+ * ASCII, so they mean the same in UTF-16 as in UTF-8, and every other character is field content. Fields are slices
+ * of the text; the limit is still on a field's UTF-8 bytes.
+ */
+function scanText(text: string, delim: number, maxField: number): string[][] {
+  const out: string[][] = [];
+  const n = text.length;
+  let record: string[] = [];
+  let quoted = false;
+  const endRecord = () => {
+    if (!(record.length === 1 && record[0] === "" && !quoted)) out.push(record);
+    record = [];
+    quoted = false;
+  };
+  /** Index of the next delimiter or line break at or after `from`, or `n`. */
+  const fieldEnd = (from: number) => {
+    let j = from;
+    while (j < n) {
+      const c = text.charCodeAt(j);
+      if (c === delim || c === CR || c === LF) break;
+      j++;
+    }
+    return j;
+  };
+  let i = 0;
+  while (i < n) {
+    let field: string;
+    const first = text.charCodeAt(i);
+    if (first === QUOTE) {
+      quoted = true;
+      field = "";
+      let from = i + 1;
+      for (;;) {
+        const q = text.indexOf('"', from);
+        if (q === -1) {
+          // An unterminated quote runs to the end of the file.
+          field += text.slice(from);
+          i = n;
+          break;
+        }
+        field += text.slice(from, q);
+        if (text.charCodeAt(q + 1) === QUOTE) {
+          field += '"';
+          from = q + 2;
+          continue;
+        }
+        // Text after the closing quote is appended, quotes in it literal.
+        i = fieldEnd(q + 1);
+        field += text.slice(q + 1, i);
+        break;
+      }
+    } else if (first === delim || first === CR || first === LF) {
+      field = "";
+    } else {
+      const end = fieldEnd(i + 1);
+      field = text.slice(i, end);
+      i = end;
+    }
+    if (field.length * 3 > maxField && utf8Length(field) > maxField) throw new FormatError(CSV_UNREADABLE);
+    record.push(field);
+    if (i === n) {
+      endRecord();
+      return out;
+    }
+    const c = text.charCodeAt(i++);
+    if (c === delim) {
+      if (i === n) {
+        // A trailing delimiter ends the file with one more, empty, field.
+        record.push("");
+        endRecord();
+        return out;
+      }
+      continue;
+    }
+    endRecord();
+    if (c === CR && text.charCodeAt(i) === LF) i++;
+  }
+  return out;
 }
 
 export type CsvCell = string | number | boolean | null | undefined;

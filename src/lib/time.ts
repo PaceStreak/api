@@ -110,8 +110,23 @@ export interface LocalParts {
 
 const WEEKDAYS: Record<string, number> = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 };
 
+/** The formatter's whole output, `Sun, 11/01/2026, 07:00`, when the year has four digits. */
+const FORMATTED = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2})\/(\d{2})\/(\d{4}), (\d{2}):(\d{2})$/;
+
 export function localParts(ms: number, tz: string): LocalParts {
-  const parts = formatter(zone(tz)).formatToParts(ms);
+  const f = formatter(zone(tz));
+  // `format` is about four times cheaper than `formatToParts` (it builds no part objects) and gives the same
+  // fields; anything it spells differently (a year before 1000, an invalid time) takes the general path.
+  const m = Math.abs(ms) <= 8.64e15 ? FORMATTED.exec(f.format(ms)) : null;
+  if (m !== null) {
+    return {
+      date: `${m[4]}-${m[2]}-${m[3]}`,
+      hour: Number(m[5]),
+      minute: Number(m[6]),
+      weekday: WEEKDAYS[m[1] as string] ?? 0,
+    };
+  }
+  const parts = f.formatToParts(ms);
   const get = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value ?? "";
   return {
     date: `${get("year")}-${get("month")}-${get("day")}`,

@@ -249,46 +249,99 @@ export function parse(
 
 // ---- GPX ------------------------------------------------------------------------------------------------------
 
+const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
+const SPECIAL_FLOAT = /^[+-]?(inf|infinity|nan)$/i;
+
 /** Python `float(text)`: surrounding whitespace allowed, otherwise strict. */
 function pyFloat(s: string | null): number {
   if (s === null) throw new TypeError("None");
-  const t = s.trim().replaceAll("_", "");
-  if (!/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(t) && !/^[+-]?(inf|infinity|nan)$/i.test(t))
-    throw new RangeError(`not a float: ${s}`);
-  return /inf/i.test(t)
-    ? t.startsWith("-")
-      ? -Infinity
-      : Infinity
-    : /nan/i.test(t)
-      ? Number.NaN
-      : Number(t);
+  const trimmed = s.trim();
+  const t = trimmed.includes("_") ? trimmed.replaceAll("_", "") : trimmed;
+  // A decimal holds no letter of "inf" or "nan", so it is plain `Number`.
+  if (DECIMAL.test(t)) return Number(t);
+  if (!SPECIAL_FLOAT.test(t)) throw new RangeError(`not a float: ${s}`);
+  return /inf/i.test(t) ? (t.startsWith("-") ? -Infinity : Infinity) : Number.NaN;
+}
+
+const ISO_INSTANT =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2})(?::?(\d{2})(?::?(\d{2})(?:[.,](\d{1,9}))?)?)?)?\s*(Z|[+-]\d{2}(?::?\d{2})?)?$/i;
+
+const isLeap = (y: number) => y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * What `Date.parse` makes of `YYYY-MM-DDTHH:MM:SS.mmmZ` when every field is in its ordinary range (and the year
+ * past 99, which `Date.UTC` would move to the 1900s), without building and parsing the string. Null otherwise:
+ * the caller then asks `Date.parse`, which has its own answers for 24:00, February 30 and the like.
+ */
+function utcOf(
+  y: number,
+  mo: number,
+  d: number,
+  h: number,
+  mi: number,
+  s: number,
+  ms: number,
+): number | null {
+  if (!(y >= 100 && mo >= 1 && mo <= 12 && d >= 1 && h >= 0 && h <= 23 && mi >= 0 && mi <= 59)) return null;
+  if (!(s >= 0 && s <= 59 && ms >= 0 && ms <= 999)) return null;
+  if (d > (mo === 2 && isLeap(y) ? 29 : (MONTH_DAYS[mo - 1] as number))) return null;
+  return Date.UTC(y, mo - 1, d, h, mi, s, ms);
+}
+
+/** `utcOf` for a `YYYY-MM-DD` date string and a time of day. */
+function utcOfDate(date: string, h: number, mi: number, s: number, ms: number): number | null {
+  if (date.length !== 10 || date.charCodeAt(4) !== 0x2d || date.charCodeAt(7) !== 0x2d) return null;
+  const y = Number(date.slice(0, 4));
+  const mo = Number(date.slice(5, 7));
+  const d = Number(date.slice(8, 10));
+  return Number.isInteger(y) && Number.isInteger(mo) && Number.isInteger(d)
+    ? utcOf(y, mo, d, h, mi, s, ms)
+    : null;
+}
+
+/** Minutes east of UTC for `Z`, `±HH`, `±HHMM` or `±HH:MM` in their ordinary range, else null. */
+function offsetOf(off: string): number | null {
+  if (off.length === 1) return 0;
+  const h = Number(off.slice(1, 3));
+  const m = off.length === 3 ? 0 : Number(off.slice(off.length - 2));
+  if (!(h >= 0 && h <= 23 && m >= 0 && m <= 59)) return null;
+  return (off.charCodeAt(0) === 0x2d ? -1 : 1) * (h * 60 + m);
 }
 
 /** Python `datetime.fromisoformat` (Z accepted), naive read as UTC; ms and offset minutes. */
 function isoInstant(value: string, naiveZone = "UTC"): { ms: number; offsetMin: number } | null {
-  const m =
-    /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2})(?::?(\d{2})(?::?(\d{2})(?:[.,](\d{1,9}))?)?)?)?\s*(Z|[+-]\d{2}(?::?\d{2})?)?$/i.exec(
-      value.trim(),
-    );
+  const m = ISO_INSTANT.exec(value.trim());
   if (m === null) return null;
   const [, y, mo, d, h = "00", mi = "00", s = "00", frac = "", off] = m;
-  const base = `${y}-${mo}-${d}T${h}:${mi}:${s}.${(`${frac}000`).slice(0, 3)}`;
+  const milli = `${frac}000`.slice(0, 3);
+  const base = () => `${y}-${mo}-${d}T${h}:${mi}:${s}.${milli}`;
+  const fast = utcOf(Number(y), Number(mo), Number(d), Number(h), Number(mi), Number(s), Number(milli));
   if (off === undefined) {
-    const utc = Date.parse(`${base}Z`);
+    const utc = fast ?? Date.parse(`${base()}Z`);
     if (Number.isNaN(utc)) return null;
     if (naiveZone === "UTC") return { ms: utc, offsetMin: 0 };
     // Wall time in `naiveZone`: find the instant whose local parts match.
     let guess = utc;
     for (let i = 0; i < 3; i++) {
       const p = localParts(guess, naiveZone);
-      const shown = Date.parse(
-        `${p.date}T${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}:${s}.${(`${frac}000`).slice(0, 3)}Z`,
-      );
-      guess += utc - shown;
+      const shown =
+        (fast === null ? null : utcOfDate(p.date, p.hour, p.minute, Number(s), Number(milli))) ??
+        Date.parse(
+          `${p.date}T${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}:${s}.${milli}Z`,
+        );
+      const step = utc - shown;
+      guess += step;
+      // Settled: the same guess has the same local parts, so the remaining rounds would change nothing.
+      if (step === 0) break;
     }
     return { ms: guess, offsetMin: Math.round((utc - guess) / 60_000) };
   }
-  const ms = parseInstant(`${base}${off.toUpperCase() === "Z" ? "Z" : off.length === 3 ? `${off}:00` : off}`);
+  const east = fast === null ? null : offsetOf(off);
+  const ms =
+    fast !== null && east !== null
+      ? fast - east * 60_000
+      : parseInstant(`${base()}${off.toUpperCase() === "Z" ? "Z" : off.length === 3 ? `${off}:00` : off}`);
   if (ms === null) return null;
   const offsetMin =
     off.toUpperCase() === "Z"
@@ -445,7 +498,7 @@ export function parseFitFile(data: Uint8Array, discipline: string | null = null)
 
 // ---- CSV ------------------------------------------------------------------------------------------------------
 
-const CSV_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+const CSV_COLUMNS = {
   date: ["date", "started_at", "start", "start_time", "activity_date", "datetime"],
   discipline: ["discipline", "type", "activity_type", "sport", "activity"],
   duration: ["duration", "elapsed_time", "moving_time", "time"],
@@ -458,11 +511,26 @@ const CSV_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   notes: ["notes", "description", "comment"],
   effort: ["effort", "rpe"],
   feel: ["feel"],
-};
+} as const satisfies Record<string, readonly string[]>;
 
-function pick(row: ReadonlyMap<string, string>, field: string): string | null {
-  for (const alias of CSV_COLUMNS[field] ?? []) {
-    const v = row.get(alias);
+type CsvField = keyof typeof CSV_COLUMNS;
+
+/**
+ * For each field, the columns its aliases name, in alias order: the first column of each name, as a dict built
+ * row by row would keep. A row shorter than the header has no cell there, and none in any later column either.
+ */
+function columnsFor(names: readonly string[]): Record<CsvField, number[]> {
+  const out: Record<string, number[]> = {};
+  for (const [field, aliases] of Object.entries(CSV_COLUMNS)) {
+    out[field] = aliases.map((a) => names.indexOf(a)).filter((k) => k !== -1);
+  }
+  return out as Record<CsvField, number[]>;
+}
+
+/** The first non-blank cell under one of the field's aliases, trimmed. */
+function pick(cells: readonly string[], cols: readonly number[]): string | null {
+  for (const k of cols) {
+    const v = cells[k];
     if (v !== undefined && v.trim() !== "") return v.trim();
   }
   return null;
@@ -484,13 +552,13 @@ function duration(v: string | null): number | null {
 /** Python `_when`: ISO with or without offset (naive = local), or a bare date at local midday. */
 export function when(value: string, tz: string): { ms: number; offsetMin: number } {
   const z = zone(tz);
-  let v = value;
-  if (value.length <= 10 || isoInstant(value, z) === null) {
-    const day = value.slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day))) throw new RangeError("bad date");
-    v = `${day}T12:00:00`;
+  if (value.length > 10) {
+    const out = isoInstant(value, z);
+    if (out !== null) return out;
   }
-  const out = isoInstant(v, z);
+  const day = value.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day))) throw new RangeError("bad date");
+  const out = isoInstant(`${day}T12:00:00`, z);
   if (out === null) throw new RangeError("bad date");
   return out;
 }
@@ -507,43 +575,51 @@ export function parseCsvFile(data: Uint8Array, tz: string, discipline: string | 
   if (header === undefined || header.length === 0)
     throw new ImportFormatError("That CSV file has no header row.");
   const names = header.map((h) => h.trim().toLowerCase().replaceAll(" ", "_").replaceAll("-", "_"));
-  if (!(CSV_COLUMNS.date ?? []).some((a) => names.includes(a)))
+  if (!CSV_COLUMNS.date.some((a) => names.includes(a)))
     throw new ImportFormatError("The CSV needs a 'date' column.");
+  const cols = columnsFor(names);
+  // A file repeats a handful of activity types: name each once.
+  const disciplines = new Map<string | null, string>();
   const sessions: ParsedSession[] = [];
   const problems: string[] = [];
-  rows.slice(1).forEach((cells, i) => {
-    const line = i + 2;
+  for (let r = 1; r < rows.length; r++) {
+    const cells = rows[r] as string[];
+    const line = r + 1;
     if (line - 1 > MAX_SESSIONS)
       throw new ImportFormatError(`One upload can hold at most ${MAX_SESSIONS} sessions.`);
-    const row = new Map<string, string>();
-    names.forEach((n, k) => {
-      const c = cells[k];
-      if (c !== undefined && !row.has(n)) row.set(n, c);
-    });
     try {
-      const date = pick(row, "date");
+      const date = pick(cells, cols.date);
       if (date === null) throw new RangeError("no date");
-      let dur = duration(pick(row, "duration"));
-      const minutes = dur === null ? num(pick(row, "duration_min")) : null;
+      let dur = duration(pick(cells, cols.duration));
+      const minutes = dur === null ? num(pick(cells, cols.duration_min)) : null;
       if (minutes !== null) dur = Math.trunc(minutes * 60);
-      let distance = num(pick(row, "distance_m"));
-      const km = num(pick(row, "distance_km"));
+      let distance = num(pick(cells, cols.distance_m));
+      const km = num(pick(cells, cols.distance_km));
       if (km !== null) distance = km * 1000;
-      const mi = num(pick(row, "distance_mi"));
+      const mi = num(pick(cells, cols.distance_mi));
       if (mi !== null) distance = mi * 1609.344;
-      const effort = num(pick(row, "effort"));
-      const feel = num(pick(row, "feel"));
+      const effort = num(pick(cells, cols.effort));
+      const feel = num(pick(cells, cols.feel));
       const at = when(date, tz);
+      let kind = discipline || null;
+      if (!kind) {
+        const named = pick(cells, cols.discipline);
+        kind = disciplines.get(named) ?? null;
+        if (kind === null) {
+          kind = disciplineFor([named]);
+          disciplines.set(named, kind);
+        }
+      }
       sessions.push(
         session({
           startedAt: at.ms,
           offsetMin: at.offsetMin,
-          discipline: discipline || disciplineFor([pick(row, "discipline")]),
+          discipline: kind,
           durationSec: dur,
           distanceM: distance,
-          elevationM: num(pick(row, "elevation_m")),
-          title: (pick(row, "title") ?? "").slice(0, 80) || null,
-          notes: (pick(row, "notes") ?? "").slice(0, 1000) || null,
+          elevationM: num(pick(cells, cols.elevation_m)),
+          title: (pick(cells, cols.title) ?? "").slice(0, 80) || null,
+          notes: (pick(cells, cols.notes) ?? "").slice(0, 1000) || null,
           effort: effort !== null && effort >= 1 && effort <= 10 ? Math.trunc(effort) : null,
           feel: feel !== null && feel >= 1 && feel <= 5 ? Math.trunc(feel) : null,
         }),
@@ -552,7 +628,7 @@ export function parseCsvFile(data: Uint8Array, tz: string, discipline: string | 
       if (err instanceof ImportFormatError) throw err;
       problems.push(`Row ${line} could not be read.`);
     }
-  });
+  }
   return { format: "csv", sessions, problems };
 }
 

@@ -26,6 +26,15 @@ export function decodeUtf8(bytes: Uint8Array, message: string): string {
   }
 }
 
+/** Decodes UTF-8 (a leading BOM kept as U+FEFF), or null on invalid sequences. */
+export function tryDecodeUtf8(bytes: Uint8Array): string | null {
+  try {
+    return strictUtf8.decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 export function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
   if (a.length === 0) return b;
   if (b.length === 0) return a;

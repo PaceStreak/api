@@ -5,7 +5,14 @@
  */
 import { and, eq, sql } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
-import { auditLog, buddyPairs, profiles, pushSubscriptions, userStats } from "../src/db/schema/index.ts";
+import {
+  auditLog,
+  buddyPairs,
+  notifications,
+  profiles,
+  pushSubscriptions,
+  userStats,
+} from "../src/db/schema/index.ts";
 import { buddyClock } from "../src/jobs/tasks/buddies.ts";
 import { b64urlEncode } from "../src/lib/b64url.ts";
 import { totpAt } from "../src/lib/crypto/totp.ts";
@@ -414,5 +421,39 @@ describe("emailed sign-in codes", () => {
     expect(over.status, await over.clone().text()).toBe(429);
     expect(await over.json()).toEqual({ detail: "Slow down - try again in a little while." });
     expect(codesTo(email)).toBe(10);
+  });
+});
+
+describe("security notices by email", () => {
+  it("are capped per account per day, so they cannot spend the codes' reserve", async () => {
+    const clock = useFixedClock();
+    const me = await signup();
+    for (let i = 0; i < 7; i++) {
+      // The push test is 5 per 10 minutes; each one is a security notice, emailed.
+      if (i === 5) clock.advance(10 * 60_000);
+      expect((await api("/v1/notifications/push/test", { method: "POST", token: me.token })).status).toBe(
+        200,
+      );
+    }
+    await vi.waitFor(
+      async () => {
+        const rows = await db
+          .select({ at: notifications.deliveredAt })
+          .from(notifications)
+          .where(and(eq(notifications.userId, me.userId), eq(notifications.kind, "test")));
+        if (rows.length !== 7 || rows.some((r) => r.at === null)) throw new Error("still delivering");
+      },
+      { timeout: 15_000, interval: 50 },
+    );
+    const mailed = sent.filter(
+      (m) => m.startsWith(`[email:console] to=${me.email} `) && m.includes("Notifications are working"),
+    );
+    expect(mailed).toHaveLength(5);
+    // Codes still go out.
+    const login = await new Client().call("/v1/auth/login", {
+      json: { email: me.email, password: PASSWORD },
+    });
+    expect(login.status).toBe(200);
+    expect(otpCode("sign-in", me.email)).not.toBeNull();
   });
 });

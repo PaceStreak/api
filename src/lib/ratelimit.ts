@@ -159,6 +159,9 @@ export const BUCKETS = {
   // back fresh tokens, so without a cap one account could loop it and leave no mail for anyone's sign-in code.
   // Wrong current passwords count too, which also bounds guessing with a stolen access token.
   passwordChange: { bucket: "password-change", limit: 10, windowSec: 86400 },
+  // Security notices mailed per account a day (notifications `deliver`): they share the codes' reserve, so past
+  // this they stay in the app and on push only. Codes are not counted here.
+  securityNotice: { bucket: "security-notice", limit: 5, windowSec: 86400 },
 } as const satisfies Record<string, Bucket>;
 
 export interface CounterPlan<S> {

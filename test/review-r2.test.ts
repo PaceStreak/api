@@ -12,6 +12,7 @@ import { signupAs } from "./fixtures/admin.ts";
 import { Client, loginToken, otpCode, PASSWORD, signup } from "./fixtures/auth.ts";
 import { testDb } from "./fixtures/db.ts";
 import { api, jsonOf } from "./fixtures/http.ts";
+import { person } from "./fixtures/profile.ts";
 import { logSession } from "./fixtures/training.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: response bodies are checked field by field.
@@ -184,5 +185,42 @@ describe("signing out everywhere", () => {
     const out = await phone.call("/v1/auth/logout", { method: "POST", headers: phone.csrf() });
     expect(out.status).toBe(204);
     expect(await endpointsOf(me.userId)).toEqual([kept]);
+  });
+});
+
+describe("deactivated accounts", () => {
+  it("leave search, profiles, follow lists, groups and the feed", async () => {
+    const a = await person();
+    const b = await person();
+    await ok(await api(`/v1/people/${b.handle}/follow`, { method: "POST", token: a.token }));
+    const g = await ok(await api("/v1/groups", { token: a.token, json: { name: "Crew" } }));
+    await ok(await api("/v1/groups/join", { token: b.token, json: { code: g.invite_code } }));
+    await logSession(b.token);
+    const surfaces = [
+      `/v1/people/search?q=${b.handle}`,
+      "/v1/feed",
+      `/v1/groups/${g.id}`,
+      `/v1/people/${a.handle}/following`,
+    ];
+    for (const path of surfaces) {
+      expect(await (await api(path, { token: a.token })).text(), path).toContain(b.handle);
+    }
+
+    const mod = await signupAs("admin");
+    await ok(
+      await api(`/v1/admin/users/${b.userId}`, {
+        method: "PATCH",
+        token: mod.token,
+        json: { is_active: false },
+      }),
+    );
+
+    for (const path of surfaces) {
+      const res = await api(path, { token: a.token });
+      expect(res.status, path).toBe(200);
+      expect(await res.text(), path).not.toContain(b.handle);
+    }
+    expect((await api(`/v1/people/${b.handle}`, { token: a.token })).status).toBe(404);
+    expect((await api(`/v1/people/${b.handle}/follow`, { method: "POST", token: a.token })).status).toBe(404);
   });
 });

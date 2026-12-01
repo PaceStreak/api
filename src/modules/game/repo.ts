@@ -593,7 +593,8 @@ export const SIMILAR_BAND = 1.0;
 /** SQL twin of `socialAllowed` for profile alias `p`. */
 const socialOk = (year: number) =>
   sql`p.birth_year IS NOT NULL AND p.birth_year <= ${year - SOCIAL_MIN_AGE} AND p.social_suspended_at IS NULL
-      AND p.deletion_scheduled_at IS NULL AND p.onboarded_at IS NOT NULL`;
+      AND p.deletion_scheduled_at IS NULL AND p.onboarded_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM users au WHERE au.id = p.user_id AND au.is_active = 1)`;
 const notBlocked = (viewer: string) =>
   sql`NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = ${viewer} AND b.blocked_id = p.user_id)
                                          OR (b.blocker_id = p.user_id AND b.blocked_id = ${viewer}))`;

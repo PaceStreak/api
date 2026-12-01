@@ -29,11 +29,19 @@ export const SOCIAL_MIN_AGE = 16;
 
 const col = (alias: string, name: string) => sql.raw(`${alias}.${name}`);
 
-/** SQL twin of `socialAllowed` for profile alias `a`. */
+/**
+ * SQL twin of `socialAllowed` for profile alias `a`, plus the account itself still active: one an admin
+ * deactivated, or one being merged away, is no one's to find. (Rows the JS twin checks come from
+ * `profileByHandle` and `profileWhere`, which leave inactive accounts out.)
+ */
 export const socialOk = (a: string, year: number): SQL =>
   sql`(${col(a, "birth_year")} IS NOT NULL AND ${col(a, "birth_year")} <= ${year - SOCIAL_MIN_AGE}
     AND ${col(a, "social_suspended_at")} IS NULL AND ${col(a, "deletion_scheduled_at")} IS NULL
-    AND ${col(a, "onboarded_at")} IS NOT NULL)`;
+    AND ${col(a, "onboarded_at")} IS NOT NULL AND ${activeUser(col(a, "user_id"))})`;
+
+/** The user in `userCol` is an active account. */
+export const activeUser = (userCol: SQL): SQL =>
+  sql`EXISTS (SELECT 1 FROM users au WHERE au.id = ${userCol} AND au.is_active = 1)`;
 
 /** No block between `viewer` and the user in `userCol`, either way. */
 export const notBlocked = (viewer: string, userCol: SQL): SQL =>
@@ -72,12 +80,21 @@ export type ProfileRow = typeof profiles.$inferSelect;
 export const profileOf = (db: Db, userId: string) =>
   db.select().from(profiles).where(eq(profiles.userId, userId));
 
-/** The onboarded profile with this handle (Python 404s on a profile that never onboarded). */
+/**
+ * The onboarded profile with this handle, of an active account (Python 404s on a profile that never onboarded;
+ * a deactivated account is no such person either).
+ */
 export const profileByHandle = (db: Db, handle: string) =>
   db
     .select()
     .from(profiles)
-    .where(and(eq(profiles.handle, normHandle(handle)), sql`${profiles.onboardedAt} IS NOT NULL`));
+    .where(
+      and(
+        eq(profiles.handle, normHandle(handle)),
+        sql`${profiles.onboardedAt} IS NOT NULL`,
+        activeUser(sql`${profiles.userId}`),
+      ),
+    );
 
 /** Both follow rows between `me` and the user in `them` (an id or a subquery). */
 export const followsBetween = (db: Db, me: string, them: SQL) =>
@@ -479,8 +496,12 @@ export const otherInPair = (pairId: string, me: string): SQL =>
     WHERE id = ${pairId} AND (user_a = ${me} OR user_b = ${me}))`;
 
 /** A profile by a user-id subquery. */
+/** Another person's profile, when their account is active. */
 export const profileWhere = (db: Db, userId: SQL) =>
-  db.select().from(profiles).where(sql`${profiles.userId} = ${userId}`);
+  db
+    .select()
+    .from(profiles)
+    .where(and(sql`${profiles.userId} = ${userId}`, activeUser(sql`${profiles.userId}`)));
 
 export const pairById = (db: Db, id: string) => db.select().from(buddyPairs).where(eq(buddyPairs.id, id));
 

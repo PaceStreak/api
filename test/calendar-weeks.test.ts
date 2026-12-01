@@ -2,7 +2,9 @@
  * Week verdicts on the calendar's hard days: every week start (0-6), changing it mid-week, the turn of the year
  * (ISO week-53 years such as 2026), leap days and month ends, and a person who moves time zone mid-week.
  */
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
+import { workouts } from "../src/db/schema/index.ts";
 import { isoWeek, isoWeekKey } from "../src/lib/isoweek.ts";
 import { addDays, daysBetween, pyWeekday, seasonBounds, seasonId, weekStart } from "../src/lib/time.ts";
 import { monthBounds } from "../src/modules/game/engine/views.ts";
@@ -10,8 +12,10 @@ import { computeChain, effectiveEnd, pauseEndFor } from "../src/modules/game/ser
 import { firstWeekTarget, viewHabit } from "../src/modules/habits/engine.ts";
 import { login } from "./fixtures/auth.ts";
 import { useFixedClock } from "./fixtures/clock.ts";
+import { testDb } from "./fixtures/db.ts";
 import { person, putWorkout, setProfile } from "./fixtures/game.ts";
 import { api, jsonOf } from "./fixtures/http.ts";
+import { person as profilePerson, uniqueHandle, upload } from "./fixtures/profile.ts";
 import type { Json } from "./fixtures/training.ts";
 
 const HOUR = 3_600_000;
@@ -241,5 +245,59 @@ describe("a traveller's week", () => {
     const chains = await jsonOf<Json>(await api("/v1/chains", { token }));
     const cell = chains.chains[0].weeks.find((c: Json) => c.week_start === "2026-10-26");
     expect(cell).toMatchObject({ days: 3, status: "kept" });
+  });
+});
+
+describe("a traveller's history survives export and import", () => {
+  it.each([
+    ["Pacific/Kiritimati", "Pacific/Pago_Pago", "2026-10-26T08:00:00+14:00", "2026-10-26", 8],
+    ["Pacific/Pago_Pago", "Pacific/Kiritimati", "2026-10-31T22:30:00-11:00", "2026-10-31", 22],
+    ["Asia/Kathmandu", "America/St_Johns", "2026-12-31T23:50:00+05:45", "2026-12-31", 23],
+    ["America/New_York", "Australia/Lord_Howe", "2026-11-01T01:30:00-05:00", "2026-11-01", 1],
+  ])("logged in %s, imported in %s: the session keeps its day", async (from, to, startedAt, day, hour) => {
+    useFixedClock(Date.parse(startedAt) + 24 * HOUR);
+    const me = await person({ timezone: from });
+    const res = await api(`/v1/workouts/${crypto.randomUUID()}`, {
+      method: "PUT",
+      token: me.token,
+      json: { discipline: "run", started_at: startedAt, client_updated_at: startedAt, duration_sec: 1800 },
+    });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect((await jsonOf<Json>(res)).workout.local_date).toBe(day);
+    const data = await jsonOf<Json>(await api("/v1/me/export?format=json", { token: me.token }));
+
+    // A new account, or the same person after the move: the export is restored where they live now.
+    const other = await profilePerson(uniqueHandle(), { timezone: to });
+    const imported = await upload("/v1/me/import", other.token, JSON.stringify(data));
+    expect(await imported.json()).toEqual({ imported: 1, skipped: 0 });
+    const [row] = await testDb().db.select().from(workouts).where(eq(workouts.userId, other.userId));
+    expect(row).toMatchObject({ localDate: day, localHour: hour });
+  });
+
+  it.each([
+    ["2026-10-30", "a date no zone shows for the instant"],
+    ["2026-02-30", "not a date"],
+    ["yesterday", "not a date at all"],
+  ])("an exported local_date of %s (%s) is ignored: the importer's zone decides", async (bad) => {
+    useFixedClock(Date.UTC(2026, 11, 20, 12));
+    const other = await profilePerson(uniqueHandle(), { timezone: "Asia/Kolkata" });
+    const data = {
+      format: "pacestreak-export",
+      version: 2,
+      workouts: [
+        {
+          id: crypto.randomUUID(),
+          discipline: "run",
+          started_at: "2026-10-26T20:00:00Z",
+          local_date: bad,
+          local_hour: 3,
+          duration_sec: 1800,
+        },
+      ],
+    };
+    const imported = await upload("/v1/me/import", other.token, JSON.stringify(data));
+    expect(await imported.json()).toEqual({ imported: 1, skipped: 0 });
+    const [row] = await testDb().db.select().from(workouts).where(eq(workouts.userId, other.userId));
+    expect(row).toMatchObject({ localDate: "2026-10-27", localHour: 1 });
   });
 });

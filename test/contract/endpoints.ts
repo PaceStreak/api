@@ -54,7 +54,12 @@ export const endpoints: Endpoint[] = [
   { name: "GET /chains", request: get("/v1/chains"), schema: s.Chains },
   { name: "GET /pauses", request: get("/v1/pauses"), schema: s.PauseState },
   { name: "GET /me/recap", request: get(() => `/v1/me/recap?week=${mondayOf(new Date())}`), schema: s.Recap },
-  { name: "GET /me/recap/month", request: get("/v1/me/recap/month"), schema: s.MonthRecap },
+  // The seed logs today, and without `month` the first week of a month recaps the month before (404 then).
+  {
+    name: "GET /me/recap/month",
+    request: get(() => `/v1/me/recap/month?month=${new Date().toISOString().slice(0, 7)}`),
+    schema: s.MonthRecap,
+  },
   { name: "GET /me/achievements", request: get("/v1/me/achievements"), schema: s.Achievements },
   { name: "GET /me/records", request: get("/v1/me/records"), schema: s.Records },
   { name: "GET /habits", request: get("/v1/habits"), schema: z.array(s.HabitListRow) },

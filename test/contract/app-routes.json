@@ -410,7 +410,7 @@
     "src/routes/progress/Body.tsx:51"
   ],
   "GET /v1/workouts/changes": [
-    "src/lib/sync.ts:252"
+    "src/lib/sync.ts:293"
   ],
   "GET /v1/workouts/import/:param": [
     "src/routes/settings/ActivityImport.tsx:46"
@@ -499,10 +499,10 @@
     "src/routes/auth/VerifyEmail.tsx:46"
   ],
   "POST /v1/auth/logout": [
-    "src/lib/session.tsx:126"
+    "src/lib/session.tsx:124"
   ],
   "POST /v1/auth/logout-all": [
-    "src/lib/session.tsx:125"
+    "src/lib/session.tsx:123"
   ],
   "POST /v1/auth/passkeys/:param/remove": [
     "src/routes/settings/PasskeySection.tsx:122"
@@ -738,7 +738,7 @@
     "src/lib/undo.ts:56"
   ],
   "POST /v1/workouts/batch": [
-    "src/lib/sync.ts:172"
+    "src/lib/sync.ts:202"
   ],
   "POST /v1/workouts/import": [
     "src/routes/settings/ActivityImport.tsx:41"

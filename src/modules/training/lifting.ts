@@ -5,7 +5,7 @@
 
 import type { CatalogExercise } from "../../catalog/exercises.ts";
 import { FormatError } from "../../heavy/bytes.ts";
-import { parseCsv } from "../../heavy/csv.ts";
+import { parseCsvText } from "../../heavy/csv.ts";
 import { pyRound } from "../../lib/format.ts";
 import { isoInstant, when as whenIso } from "./importers.ts";
 
@@ -66,7 +66,7 @@ export function isLiftingCsv(data: Uint8Array): boolean {
   if (!head) return false;
   const delimiter = (head.match(/;/g)?.length ?? 0) > (head.match(/,/g)?.length ?? 0) ? ";" : ",";
   try {
-    const row = parseCsv(new TextEncoder().encode(head), { delimiter })[0];
+    const row = parseCsvText(head, { delimiter })[0];
     return row !== undefined && detect(row) !== null;
   } catch {
     return false;
@@ -144,7 +144,7 @@ export function parseLifting(data: Uint8Array, tz: string, unit = "kg"): Lifting
   const delimiter = (sample.match(/;/g)?.length ?? 0) > (sample.match(/,/g)?.length ?? 0) ? ";" : ",";
   let rows: string[][];
   try {
-    rows = parseCsv(new TextEncoder().encode(text), { delimiter });
+    rows = parseCsvText(text, { delimiter });
   } catch (err) {
     if (err instanceof FormatError) throw new LiftingFormatError(err.message);
     throw err;

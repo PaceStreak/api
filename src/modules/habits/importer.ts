@@ -9,8 +9,8 @@
  *
  * Only ISO dates are read: 03/04/2026 means a different day in different countries.
  */
-import { bytesToBinary, FormatError } from "../../heavy/bytes.ts";
-import { parseCsv } from "../../heavy/csv.ts";
+import { bytesToBinary, FormatError, tryDecodeUtf8 } from "../../heavy/bytes.ts";
+import { parseCsvText } from "../../heavy/csv.ts";
 import { listZip, readZipEntry } from "../../heavy/zip.ts";
 
 export const MAX_BYTES = 5 * 1024 * 1024;
@@ -34,15 +34,55 @@ export interface ImportedHabit {
 
 /** Python `str.casefold()` for the cases that matter in habit names. */
 export const casefold = (s: string) => s.toLowerCase().replace(/ß/g, "ss").replace(/ς/g, "σ");
-/** Python's `strip()` and `[:n]` count code points. */
-const cpSlice = (s: string, n: number) => Array.from(s).slice(0, n).join("");
+/** Python's `strip()` and `[:n]` count code points (never more of them than UTF-16 units). */
+const cpSlice = (s: string, n: number) => (s.length <= n ? s : Array.from(s).slice(0, n).join(""));
+
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * A real calendar day, year first. The four-digit year, month and day are checked by arithmetic: the same answer
+ * as building the date and reading it back (which rolls February 30 into March), without the Date per row.
+ */
+const isDigit = (c: number) => c >= 0x30 && c <= 0x39;
+const isSeparator = (c: number) => c === 0x2d || c === 0x2f;
 
 export function parseDate(text: string): string | null {
-  const m = ISO.exec(text.trim());
-  if (m === null) return null;
-  const iso = `${m[1]}-${m[2]}-${m[3]}`;
-  const d = new Date(`${iso}T00:00:00Z`);
-  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== iso ? null : iso;
+  let y: number;
+  let mo: number;
+  let d: number;
+  let iso: string;
+  const c = (i: number) => text.charCodeAt(i);
+  if (
+    // `YYYY-MM-DD` (or with slashes) at the very start: what the pattern below would read, without it.
+    isDigit(c(0)) &&
+    isDigit(c(1)) &&
+    isDigit(c(2)) &&
+    isDigit(c(3)) &&
+    isSeparator(c(4)) &&
+    isDigit(c(5)) &&
+    isDigit(c(6)) &&
+    isSeparator(c(7)) &&
+    isDigit(c(8)) &&
+    isDigit(c(9))
+  ) {
+    y = (c(0) - 48) * 1000 + (c(1) - 48) * 100 + (c(2) - 48) * 10 + (c(3) - 48);
+    mo = (c(5) - 48) * 10 + (c(6) - 48);
+    d = (c(8) - 48) * 10 + (c(9) - 48);
+    iso =
+      c(4) === 0x2d && c(7) === 0x2d
+        ? text.slice(0, 10)
+        : `${text.slice(0, 4)}-${text.slice(5, 7)}-${text.slice(8, 10)}`;
+  } else {
+    const m = ISO.exec(text.trim());
+    if (m === null) return null;
+    y = Number(m[1]);
+    mo = Number(m[2]);
+    d = Number(m[3]);
+    iso = `${m[1]}-${m[2]}-${m[3]}`;
+  }
+  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  if (mo < 1 || mo > 12 || d < 1 || d > (mo === 2 && leap ? 29 : (MONTH_DAYS[mo - 1] as number))) return null;
+  return iso;
 }
 
 const DIGITS = String.raw`\d(?:_?\d)*`;
@@ -55,6 +95,19 @@ const FLOAT = new RegExp(
  * amount means either.
  */
 export function parseNumber(text: string): number | null {
+  // Most cells are a small integer (Loop's 2, 0 and -1): the number the text spells, with nothing to clean up.
+  const len = text.length;
+  if (len === 1) {
+    const digit = text.charCodeAt(0) - 0x30;
+    if (digit >= 0 && digit <= 9) return digit;
+  }
+  if (len > 0 && len <= 16) {
+    let k = text.charCodeAt(0) === 0x2d ? 1 : 0;
+    if (k < len) {
+      while (k < len && text.charCodeAt(k) >= 0x30 && text.charCodeAt(k) <= 0x39) k++;
+      if (k === len) return Number(text);
+    }
+  }
   const s = text.trim().replace(/,/g, ".");
   if (!FLOAT.test(s)) return null;
   const n = Number(s.replace(/_/g, ""));
@@ -62,12 +115,10 @@ export function parseNumber(text: string): number | null {
 }
 
 function decodeText(data: Uint8Array): string {
-  try {
-    const bom = data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf;
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bom ? data.subarray(3) : data);
-  } catch {
-    // Python then tries utf-16 (BOM-aware, little-endian without one), then latin-1, which always succeeds.
-  }
+  const bom = data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf;
+  const utf8 = tryDecodeUtf8(bom ? data.subarray(3) : data);
+  if (utf8 !== null) return utf8;
+  // Python then tries utf-16 (BOM-aware, little-endian without one), then latin-1, which always succeeds.
   try {
     if (data.length % 2 === 0) {
       if (data[0] === 0xfe && data[1] === 0xff)
@@ -156,18 +207,35 @@ function findColumn(header: readonly string[], options: readonly string[]): numb
   return null;
 }
 
+/** `fn` remembered per distinct text: a file repeats its dates, names and amounts many times over. */
+function memo<T>(fn: (text: string) => T): (text: string) => T {
+  const seen = new Map<string, T>();
+  return (text) => {
+    let v = seen.get(text);
+    if (v === undefined && !seen.has(text)) {
+      v = fn(text);
+      seen.set(text, v);
+    }
+    return v as T;
+  };
+}
+
 function long(rows: readonly string[][], dCol: number, nCol: number, vCol: number | null): ImportedHabit[] {
   const habits = new Map<string, ImportedHabit>();
-  // One row per habit per day repeats each date once per habit: parse each distinct text once.
-  const dates = new Map<string, string | null>();
+  // Rows come grouped by day, so the date text is usually the one just read.
+  let lastText: string | null = null;
+  let lastDay: string | null = null;
+  const dateOf = (text: string) => {
+    if (text !== lastText) {
+      lastText = text;
+      lastDay = parseDate(text);
+    }
+    return lastDay;
+  };
+  const keyOf = memo(casefold);
   for (const row of rows) {
     if (Math.max(dCol, nCol) >= row.length) continue;
-    const text = row[dCol] as string;
-    let day = dates.get(text);
-    if (day === undefined) {
-      day = parseDate(text);
-      dates.set(text, day);
-    }
+    const day = dateOf(row[dCol] as string);
     const name = cpSlice((row[nCol] as string).trim(), 60);
     if (day === null || !name) continue;
     let amount = 1;
@@ -176,7 +244,7 @@ function long(rows: readonly string[][], dCol: number, nCol: number, vCol: numbe
       if (value === null || value <= 0) continue;
       amount = value;
     }
-    const key = casefold(name);
+    const key = keyOf(name);
     let h = habits.get(key);
     if (h === undefined) {
       h = { name, days: new Map(), binary: true };
@@ -188,25 +256,34 @@ function long(rows: readonly string[][], dCol: number, nCol: number, vCol: numbe
   return [...habits.values()];
 }
 
-const LOOP_VALUES = new Set([-1, 0, 1, 2, 3]);
-
 function wide(rows: readonly string[][], header: readonly string[], dCol: number): ImportedHabit[] {
   const out: ImportedHabit[] = [];
   // Each row's date once, not once per habit column: with 30 columns that was most of the import's CPU.
   const days = rows.map((row) => parseDate(row[dCol] ?? ""));
   header.forEach((name, col) => {
     if (col === dCol || !name.trim()) return;
-    const values: [string, number][] = [];
-    rows.forEach((row, r) => {
-      if (col >= row.length) return;
+    // The readable cells in row order, as two parallel lists.
+    const valueDays: string[] = [];
+    const values: number[] = [];
+    let hasTwo = false;
+    let allLoop = true;
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r] as string[];
+      if (col >= row.length) continue;
       const day = days[r] ?? null;
       const value = parseNumber(row[col] as string);
-      if (day !== null && value !== null) values.push([day, value]);
-    });
-    const seen = new Set(values.map(([, v]) => v));
-    const loopStyle = seen.has(2) && [...seen].every((v) => LOOP_VALUES.has(v));
+      if (day === null || value === null) continue;
+      valueDays.push(day);
+      values.push(value);
+      if (value === 2) hasTwo = true;
+      // Loop's checkmarks are -1, 0, 1, 2 and 3.
+      else if (allLoop && value !== -1 && value !== 0 && value !== 1 && value !== 3) allLoop = false;
+    }
+    const loopStyle = hasTwo && allLoop;
     const habit: ImportedHabit = { name: cpSlice(name.trim(), 60), days: new Map(), binary: true };
-    for (const [day, value] of values) {
+    for (let k = 0; k < values.length; k++) {
+      const day = valueDays[k] as string;
+      const value = values[k] as number;
       if (loopStyle) {
         if (value === 2) habit.days.set(day, 1);
       } else if (value > 0) habit.days.set(day, value);
@@ -222,12 +299,12 @@ export function parse(filename: string, data: Uint8Array): ImportedHabit[] {
   const delimiter = sniffDelimiter(text.slice(0, 4096));
   let all: string[][];
   try {
-    all = parseCsv(new TextEncoder().encode(text), { delimiter });
+    all = parseCsvText(text, { delimiter });
   } catch (err) {
     if (err instanceof FormatError) throw new HabitImportError(err.message);
     throw err;
   }
-  const rows = all.filter((r) => r.some((c) => c.trim() !== ""));
+  const rows = all.filter((r) => r.some((c) => c !== "" && c.trim() !== ""));
   if (rows.length < 2) throw new HabitImportError("That file has no rows to import");
   const [header, ...body] = rows as [string[], ...string[][]];
   const dCol = findColumn(header, DATE_COLUMNS);

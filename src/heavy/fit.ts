@@ -92,17 +92,40 @@ const CRC_TABLE = [
   0x9c01, 0x8801, 0x4400,
 ];
 
+/** One byte of FIT's CRC-16, a nibble at a time, as the FIT SDK spells it. */
+function crcByte(crc: number, b: number): number {
+  let c = crc;
+  let tmp = CRC_TABLE[c & 0xf] as number;
+  c = (c >> 4) & 0x0fff;
+  c = c ^ tmp ^ (CRC_TABLE[b & 0xf] as number);
+  tmp = CRC_TABLE[c & 0xf] as number;
+  c = (c >> 4) & 0x0fff;
+  return c ^ tmp ^ (CRC_TABLE[(b >> 4) & 0xf] as number);
+}
+
+/**
+ * The same CRC a byte at a time. It is linear, so one byte's step is `(crc >> 8) ^ T[(crc ^ b) & 0xff]` with
+ * `T[x]` the nibble steps applied to `x` from zero.
+ */
+const CRC_BYTE_TABLE = Uint16Array.from({ length: 256 }, (_, x) => crcByte(0, x));
+
+/** FIT's CRC-16 over `bytes[from, to)`, continuing from `crc`. */
+function crcRange(bytes: Uint8Array, from: number, to: number, crc: number): number {
+  let c = crc;
+  for (let i = from; i < to; i++)
+    c = (c >>> 8) ^ (CRC_BYTE_TABLE[(c ^ (bytes[i] as number)) & 0xff] as number);
+  return c;
+}
+
 /** FIT's CRC-16 over `bytes`, continuing from `crc`. */
 export function fitCrc(bytes: Uint8Array, crc = 0): number {
+  return crcRange(bytes, 0, bytes.length, crc);
+}
+
+/** The nibble-wise CRC, kept to test the byte table against. */
+export function fitCrcNibbles(bytes: Uint8Array, crc = 0): number {
   let c = crc;
-  for (const b of bytes) {
-    let tmp = CRC_TABLE[c & 0xf] as number;
-    c = (c >> 4) & 0x0fff;
-    c = c ^ tmp ^ (CRC_TABLE[b & 0xf] as number);
-    tmp = CRC_TABLE[c & 0xf] as number;
-    c = (c >> 4) & 0x0fff;
-    c = c ^ tmp ^ (CRC_TABLE[(b >> 4) & 0xf] as number);
-  }
+  for (const b of bytes) c = crcByte(c, b);
   return c;
 }
 
@@ -201,6 +224,44 @@ function readField(view: DataView, at: number, size: number, baseType: number, l
   }
 }
 
+/** Where one field sits in a data message: byte offset after the header, size and base type. */
+type Slot = { at: number; size: number; base: number };
+
+/**
+ * A definition's layout, worked out once instead of per message: its data length and, for each field number the
+ * importer reads, where the last field with that number sits (a later duplicate replaced an earlier one).
+ */
+type Plan = {
+  def: Definition;
+  length: number;
+  ts: Slot | null;
+  /** The fields its message kind reads, in the order `data` reads them (empty for kinds the importer skips). */
+  wanted: (Slot | null)[];
+};
+
+/** Field numbers read from each message the importer uses, in `data`'s order. */
+const WANTED: Record<number, readonly number[]> = {
+  [MESG.record]: [0, 1, 5, 2, 3],
+  [MESG.session]: [2, 5, 6, 7, 8, 9, 22, 16, 17],
+  [MESG.lap]: [2, 25, 39, 7, 8, 9, 21, 15, 16],
+  [MESG.file_id]: [0, 1, 2, 3, 4],
+};
+
+function planFor(def: Definition): Plan {
+  const slots = new Map<number, Slot>();
+  let at = 0;
+  for (const [num, size, base] of def.fields) {
+    slots.set(num, { at, size, base });
+    at += size;
+  }
+  const wanted = (WANTED[def.global] ?? []).map((n) => slots.get(n) ?? null);
+  return { def, length: at + def.devBytes, ts: slots.get(253) ?? null, wanted };
+}
+
+/** A planned field's value in the message whose data starts at `at`. */
+const readSlot = (view: DataView, at: number, slot: Slot | null | undefined, le: boolean) =>
+  slot ? readField(view, at + slot.at, slot.size, slot.base, le) : null;
+
 const scaled = (v: number | null, scale: number, offset = 0) => (v === null ? null : v / scale - offset);
 const fitTime = (v: number | null) => (v === null ? null : (v + FIT_EPOCH_S) * 1000);
 const semicircles = (v: number | null) => (v === null ? null : v * (180 / 2 ** 31));
@@ -209,6 +270,8 @@ const named = (table: Record<number, string>, v: number | null) =>
 
 export class FitReader {
   state: FitState;
+  /** Plans by local message type, valid while `state.defs` holds the same definition. */
+  private plans: (Plan | null)[] = Array.from({ length: 16 }, () => null);
 
   constructor(state: FitState = initialFitState()) {
     this.state = structuredClone(state);
@@ -253,7 +316,7 @@ export class FitReader {
           }
           const used = this.record(buf, view, i, out);
           if (used === 0) break;
-          s.crc = fitCrc(buf.subarray(i, i + used), s.crc);
+          s.crc = crcRange(buf, i, i + used, s.crc);
           s.remaining -= used;
           i += used;
         } else {
@@ -290,9 +353,9 @@ export class FitReader {
     const h = buf[i] as number;
     if (h & 0x80) {
       // Compressed timestamp header: local type in bits 5-6, a 5-bit time offset.
-      const def = s.defs[(h >> 5) & 0x03];
-      if (!def) throw new Error("undefined local message");
-      const len = 1 + this.dataLength(def);
+      const plan = this.plan((h >> 5) & 0x03);
+      if (!plan) throw new Error("undefined local message");
+      const len = 1 + plan.length;
       if (len > s.remaining) throw new Error("record overruns file");
       if (avail < len) return 0;
       const off = h & 0x1f;
@@ -300,7 +363,7 @@ export class FitReader {
       let ts = (last & ~0x1f) + off;
       if (off < (last & 0x1f)) ts += 0x20;
       s.lastTimestamp = ts;
-      this.data(def, view, i + 1, out, ts);
+      this.data(plan, view, i + 1, out, ts);
       return len;
     }
     const local = h & 0x0f;
@@ -332,69 +395,67 @@ export class FitReader {
       s.defs[local] = { global, bigEndian, fields, devBytes };
       return len;
     }
-    const def = s.defs[local];
-    if (!def) throw new Error("undefined local message");
-    const len = 1 + this.dataLength(def);
+    const plan = this.plan(local);
+    if (!plan) throw new Error("undefined local message");
+    const len = 1 + plan.length;
     if (len > s.remaining) throw new Error("record overruns file");
     if (avail < len) return 0;
-    this.data(def, view, i + 1, out, null);
+    this.data(plan, view, i + 1, out, null);
     return len;
+  }
+
+  private plan(local: number): Plan | null {
+    const def = this.state.defs[local];
+    if (!def) return null;
+    const known = this.plans[local];
+    if (known?.def === def) return known;
+    const plan = planFor(def);
+    this.plans[local] = plan;
+    return plan;
   }
 
   private fail(message: string): never {
     throw new Error(message);
   }
 
-  private dataLength(def: Definition): number {
-    let n = def.devBytes;
-    for (const f of def.fields) n += f[1];
-    return n;
-  }
-
-  private data(def: Definition, view: DataView, at: number, out: FitMessage[], compressedTs: number | null) {
+  private data(plan: Plan, view: DataView, at: number, out: FitMessage[], compressedTs: number | null) {
     const s = this.state;
-    const le = !def.bigEndian;
-    const v = new Map<number, number | null>();
-    let p = at;
-    for (const [num, size, base] of def.fields) {
-      v.set(num, readField(view, p, size, base, le));
-      p += size;
-    }
-    const ts = v.get(253) ?? null;
+    const le = !plan.def.bigEndian;
+    const ts = readSlot(view, at, plan.ts, le);
     if (ts !== null) s.lastTimestamp = ts;
+    const w = plan.wanted;
+    if (w.length === 0) return;
     const timestamp = fitTime(ts ?? compressedTs);
-    const get = (n: number) => v.get(n) ?? null;
-    switch (def.global) {
+    const get = (k: number) => readSlot(view, at, w[k], le);
+    switch (plan.def.global) {
       case MESG.record:
         out.push({
           kind: "record",
           timestamp,
           lat: semicircles(get(0)),
           lon: semicircles(get(1)),
-          distance: scaled(get(5), 100),
-          altitude: scaled(get(2), 5, 500),
-          heartRate: get(3),
+          distance: scaled(get(2), 100),
+          altitude: scaled(get(3), 5, 500),
+          heartRate: get(4),
         });
         break;
       case MESG.session:
-      case MESG.lap: {
-        const session = def.global === MESG.session;
+      case MESG.lap:
         out.push({
-          kind: session ? "session" : "lap",
+          kind: plan.def.global === MESG.session ? "session" : "lap",
           timestamp,
-          startTime: fitTime(get(2)),
-          sport: named(SPORTS, get(session ? 5 : 25)),
-          subSport: named(SUB_SPORTS, get(session ? 6 : 39)),
-          totalElapsedTime: scaled(get(7), 1000),
-          totalTimerTime: scaled(get(8), 1000),
-          totalDistance: scaled(get(9), 100),
-          totalAscent: get(session ? 22 : 21),
-          avgHeartRate: get(session ? 16 : 15),
-          maxHeartRate: get(session ? 17 : 16),
+          startTime: fitTime(get(0)),
+          sport: named(SPORTS, get(1)),
+          subSport: named(SUB_SPORTS, get(2)),
+          totalElapsedTime: scaled(get(3), 1000),
+          totalTimerTime: scaled(get(4), 1000),
+          totalDistance: scaled(get(5), 100),
+          totalAscent: get(6),
+          avgHeartRate: get(7),
+          maxHeartRate: get(8),
         });
         break;
-      }
-      case MESG.file_id:
+      default:
         out.push({
           kind: "file_id",
           type: get(0),
@@ -403,8 +464,6 @@ export class FitReader {
           serialNumber: get(3),
           timeCreated: fitTime(get(4)),
         });
-        break;
-      default:
         break;
     }
   }

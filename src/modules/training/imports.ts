@@ -1,8 +1,9 @@
 /**
  * POST /v1/workouts/import (spec/training-a.md §2): GPX, FIT, CSV, and Strong/Hevy/FitNotes set exports.
  *
- * Parsing is the expensive part (about 100 ms of CPU per MiB for GPX and FIT locally, several times that for CSV),
- * and the Workers Free plan gives a request 10 ms. So (DESIGN.md §13):
+ * Parsing is the expensive part (on local workerd, `test/bench/readers.bench.ts`: about 20 ms of CPU per MiB for GPX
+ * and FIT, 25 for CSV, 50 for CSV whose naive times are placed in the profile's zone), and the Workers Free plan
+ * gives a request 10 ms. So (DESIGN.md §13):
  * - A file up to `INLINE_FILE_BYTES` is parsed in the request and answered exactly as before: the caller, profile
  *   and rate counter; the duplicate check (ids and the ±3 minute window, all sessions at once); one write of every
  *   imported row as JSON.
@@ -74,7 +75,11 @@ export async function uuid5(namespace: string, name: string): Promise<string> {
 const missingFile = () =>
   new HttpError(422, [{ type: "missing", loc: ["body", "file"], msg: "Field required", input: null }]);
 
-/** Files up to this size are parsed in the request; larger ones go to the queue. */
+/**
+ * Files up to this size are parsed in the request (about 5 ms for GPX or FIT); larger ones go to the queue. A queued
+ * file is still parsed in one message with the same 10 ms, so a higher threshold would only move that parse into a
+ * request that also reads and writes D1.
+ */
 export const INLINE_FILE_BYTES = 256 * 1024;
 /** Sessions one queued `file-import` message writes: a duplicate read and one write, well inside the D1 budget. */
 export const WRITE_SESSIONS = 250;

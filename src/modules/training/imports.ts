@@ -283,6 +283,9 @@ interface FileJobState extends UploadOptions {
 
 const parsedKey = (objectKey: string) => `${objectKey}.parsed`;
 
+/** Every R2 object a file import job may have staged: the upload and, once parsed, its sessions. */
+export const stagedImportKeys = (objectKey: string) => [objectKey, parsedKey(objectKey)];
+
 /** Stages a large file and answers at once: zero counts, `queued`, and the job to ask about. */
 async function queueImport(ctx: Ctx, authed: AuthedBatch, bytes: Uint8Array, opts: UploadOptions) {
   // Refuse what the first bytes already rule out, as the inline path would.
@@ -373,7 +376,7 @@ export async function fileImportSlice(ctx: Ctx, jobId: string): Promise<void> {
     // objects' removal) may never have run, and both are safe to repeat. The note is left to the delivery sweep.
     const result = (job.counts as { result?: { imported?: number } } | null)?.result;
     if ((result?.imported ?? 0) > 0) await enqueueRebuild(ctx, job.userId);
-    await ctx.env.STAGING.delete([job.objectKey, parsedKey(job.objectKey)]);
+    await ctx.env.STAGING.delete(stagedImportKeys(job.objectKey));
     return;
   }
   if (job.status !== "queued" && job.status !== "running") return;
@@ -408,7 +411,7 @@ export async function fileImportSlice(ctx: Ctx, jobId: string): Promise<void> {
   ];
   const cleanUp = async () => {
     dispatchNotified(ctx, [{ id: noteId }]);
-    await ctx.env.STAGING.delete([job.objectKey, parsedKey(job.objectKey)]);
+    await ctx.env.STAGING.delete(stagedImportKeys(job.objectKey));
   };
   const fail = async (error: string) => {
     await runBatch(ctx.db, finish("failed", error, null));

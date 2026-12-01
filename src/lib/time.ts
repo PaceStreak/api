@@ -110,22 +110,30 @@ export interface LocalParts {
 
 const WEEKDAYS: Record<string, number> = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 };
 
-/** The formatter's whole output, `Sun, 11/01/2026, 07:00`, when the year has four digits. */
-const FORMATTED = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2})\/(\d{2})\/(\d{4}), (\d{2}):(\d{2})$/;
+const WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const isDigitAt = (s: string, i: number) => s.charCodeAt(i) >= 0x30 && s.charCodeAt(i) <= 0x39;
+
+/** `Sun, 11/01/2026, 07:00`, the formatter's whole output when the year has four digits, read by position. */
+function fromFormatted(t: string): LocalParts | null {
+  if (t.length !== 22 || t[3] !== "," || t[4] !== " " || t[7] !== "/" || t[10] !== "/") return null;
+  if (t[15] !== "," || t[16] !== " " || t[19] !== ":") return null;
+  for (const i of [5, 6, 8, 9, 11, 12, 13, 14, 17, 18, 20, 21]) if (!isDigitAt(t, i)) return null;
+  const weekday = WEEKDAY_NAMES.indexOf(t.slice(0, 3));
+  if (weekday === -1) return null;
+  return {
+    date: `${t.slice(11, 15)}-${t.slice(5, 7)}-${t.slice(8, 10)}`,
+    hour: Number(t.slice(17, 19)),
+    minute: Number(t.slice(20, 22)),
+    weekday,
+  };
+}
 
 export function localParts(ms: number, tz: string): LocalParts {
   const f = formatter(zone(tz));
   // `format` is about four times cheaper than `formatToParts` (it builds no part objects) and gives the same
   // fields; anything it spells differently (a year before 1000, an invalid time) takes the general path.
-  const m = Math.abs(ms) <= 8.64e15 ? FORMATTED.exec(f.format(ms)) : null;
-  if (m !== null) {
-    return {
-      date: `${m[4]}-${m[2]}-${m[3]}`,
-      hour: Number(m[5]),
-      minute: Number(m[6]),
-      weekday: WEEKDAYS[m[1] as string] ?? 0,
-    };
-  }
+  const fast = Math.abs(ms) <= 8.64e15 ? fromFormatted(f.format(ms)) : null;
+  if (fast !== null) return fast;
   const parts = f.formatToParts(ms);
   const get = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value ?? "";
   return {

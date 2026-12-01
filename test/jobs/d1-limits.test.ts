@@ -362,6 +362,7 @@ describe("D1 queries per invocation", () => {
       "Australia/Sydney",
     ];
     const people = await crowd(240, "busy");
+    expect(people.length).toBeGreaterThanOrEqual(zones.length * 24);
     const admin = await signup();
     await db.update(users).set({ role: "admin" }).where(eq(users.id, admin.userId));
     const owner = people[0] as string;
@@ -372,7 +373,12 @@ describe("D1 queries per invocation", () => {
       ...people.map((userId, i) =>
         db
           .update(profiles)
-          .set({ timezone: zones[i % zones.length] as string, reminderHour: (i * 7) % 24 })
+          // Zone by i, hour by i / zones: every zone gets all 24 local hours. `(i * 7) % 24` covered only a few
+          // per zone (the zone count shares a factor with 24), so at some hours of the real day no nudge was due.
+          .set({
+            timezone: zones[i % zones.length] as string,
+            reminderHour: Math.floor(i / zones.length) % 24,
+          })
           .where(eq(profiles.userId, userId)),
       ),
       ...people.flatMap((userId, i) =>

@@ -4,6 +4,7 @@
  * before its fix.
  */
 import { and, eq, sql } from "drizzle-orm";
+import { unzipSync } from "fflate";
 import { describe, expect, it, vi } from "vitest";
 import {
   auditLog,
@@ -23,6 +24,7 @@ import { Client, loginToken, otpCode, PASSWORD, register, sent, signup } from ".
 import { useFixedClock } from "./fixtures/clock.ts";
 import { testDb } from "./fixtures/db.ts";
 import { api, jsonOf } from "./fixtures/http.ts";
+import { backedUp, putPhoto } from "./fixtures/photos.ts";
 import { person } from "./fixtures/profile.ts";
 import { logSession } from "./fixtures/training.ts";
 import { runFor } from "./jobs/helpers.ts";
@@ -469,5 +471,27 @@ describe("search snippets", () => {
     // A match that is itself such a letter.
     const turkish = `${"x".repeat(150)} İstanbul ${"y".repeat(150)}`;
     expect(snippet(turkish, "i̇stanbul")).toContain("İstanbul");
+  });
+});
+
+describe("the CSV export's photos", () => {
+  it("are bounded in bytes, and the README says which were left out", async () => {
+    const me = await backedUp();
+    // Three photos just under the 2 MiB upload cap: about 5.7 MiB together.
+    const big = new Uint8Array(2 * 1024 * 1024 - 1024);
+    big.set([0xff, 0xd8, 0xff, 0xe0]);
+    for (const date of ["2026-11-01", "2026-11-08", "2026-11-15"]) {
+      const res = await putPhoto(me.token, crypto.randomUUID(), big, "image/jpeg", { date });
+      expect(res.status, await res.clone().text()).toBeLessThan(300);
+    }
+    const res = await api("/v1/me/export?format=csv", { token: me.token });
+    expect(res.status).toBe(200);
+    const files = unzipSync(new Uint8Array(await res.arrayBuffer()));
+    const photos = Object.entries(files).filter(([name]) => name.startsWith("photos/"));
+    const bytes = photos.reduce((n, [, data]) => n + data.length, 0);
+    expect(bytes).toBeLessThanOrEqual(4 * 1024 * 1024);
+    expect(photos.length).toBe(2);
+    const readme = new TextDecoder().decode(files["README.txt"]);
+    expect(readme).toContain("1 of your 3 progress photos");
   });
 });

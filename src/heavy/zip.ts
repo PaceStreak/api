@@ -92,17 +92,18 @@ export function readZipEntry(
   return out;
 }
 
-export type ZipInput = { name: string; data: Uint8Array | string };
+/** `store`: kept as is, not deflated (already-compressed images: deflating them costs CPU and saves nothing). */
+export type ZipInput = { name: string; data: Uint8Array | string; store?: boolean };
 
 const toBytes = (data: Uint8Array | string) =>
   typeof data === "string" ? new TextEncoder().encode(data) : data;
 
 /** Builds a DEFLATE zip in memory, entries in the given order. For inline exports. */
 export function zipFiles(entries: readonly ZipInput[]): Uint8Array {
-  const tree: Record<string, Uint8Array> = {};
+  const tree: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = {};
   for (const e of entries) {
     if (e.name in tree) throw new Error(`duplicate zip entry ${e.name}`);
-    tree[e.name] = toBytes(e.data);
+    tree[e.name] = e.store ? [toBytes(e.data), { level: 0 }] : toBytes(e.data);
   }
   return zipSync(tree, { level: 6 });
 }

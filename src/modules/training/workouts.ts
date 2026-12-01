@@ -16,7 +16,14 @@
  */
 import { CUSTOM_PREFIX, DISCIPLINE_BY_ID, EXERCISE_BY_ID } from "../../catalog/exercises.ts";
 import type { Ctx } from "../../ctx.ts";
-import { type AuthedBatch, abortUnless, isCondAbort, rateLimitGuard, type Stmt } from "../../db/batch.ts";
+import {
+  type AuthedBatch,
+  abortUnless,
+  isCondAbort,
+  mayRetry,
+  rateLimitGuard,
+  type Stmt,
+} from "../../db/batch.ts";
 import type { workoutSets, workouts } from "../../db/schema/index.ts";
 import { HttpError, notFound } from "../../lib/errors.ts";
 import { pyRound } from "../../lib/format.ts";
@@ -496,6 +503,7 @@ async function run(
   opts: { rateLimited: boolean; notify: boolean },
 ): Promise<WriteResult> {
   for (let attempt = 1; ; attempt++) {
+    const spentBefore = ctx.stats.statements;
     const l = await load(ctx, authed, ops);
     let base = 0;
     const p = plan(ctx, authed, l, ops, () => base);
@@ -612,8 +620,8 @@ async function run(
       base = (bumped[0]?.value ?? p.applied) - p.applied;
       return { results: p.results, outcome: publicOutcome(res) };
     } catch (err) {
-      // Another writer touched one of these rows between the read and the write: read again.
-      if (isCondAbort(err) && attempt < ATTEMPTS) continue;
+      // Another writer touched one of these rows between the read and the write: read again, if that still fits.
+      if (isCondAbort(err) && mayRetry(ctx, attempt, ATTEMPTS, ctx.stats.statements - spentBefore)) continue;
       throw err;
     }
   }

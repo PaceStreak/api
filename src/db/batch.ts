@@ -229,6 +229,16 @@ export function isCondAbort(err: unknown): boolean {
   return constraintMessage(err)?.includes("batch_guards.cond") ?? false;
 }
 
+/**
+ * Whether a write that lost a race (`isCondAbort`) may read and write again: attempts are left, and one more attempt
+ * costing what the last one did still fits this invocation's D1 budget (src/lib/plan.ts). Past the budget D1 fails
+ * the whole invocation, so the caller gives up with the abort instead; the error boundary answers 409 ("saved twice
+ * at once") and the client's next sync tries again on a fresh invocation.
+ */
+export function mayRetry(ctx: Ctx, attempt: number, maxAttempts: number, spentThisAttempt: number): boolean {
+  return attempt < maxAttempts && ctx.stats.statements + spentThisAttempt <= ctx.cfg.d1Budget;
+}
+
 /** Maps a guard abort to its HTTP error; any other error passes through unchanged. */
 export function guardError(err: unknown): unknown {
   const m = constraintMessage(err);

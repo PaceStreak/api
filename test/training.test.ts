@@ -5,7 +5,10 @@
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { EXERCISES } from "../src/catalog/exercises.ts";
+import type { Ctx } from "../src/ctx.ts";
+import { isCondAbort } from "../src/db/batch.ts";
 import { sessions, workouts } from "../src/db/schema/index.ts";
+import { d1Budget } from "../src/lib/plan.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
 import * as game from "../src/modules/game/service.ts";
 import { hrSummary } from "../src/modules/training/importers.ts";
@@ -119,8 +122,10 @@ describe("workout writes", () => {
     const id = crypto.randomUUID();
     const now = ctx.clock.now();
     await w.putWorkout(ctx, authedBatch(ctx.db, p), id, body(now - 3_600_000, now - 1000));
-    // Another device bumps the row between this request's read and its write: simulate by editing seq.
-    const racing = jobCtx();
+    // Another device bumps the row between this request's read and its write: simulate by editing seq. A second
+    // attempt costs as much as the first (about 30 statements), so it only fits Paid's budget; on Free the request
+    // gives up instead (next test).
+    const racing: Ctx = { ...jobCtx(), cfg: { ...ctx.cfg, d1Budget: d1Budget("paid") } };
     const read = authedBatch(racing.db, p);
     const origRead = read.read.bind(read);
     let once = true;
@@ -135,6 +140,34 @@ describe("workout writes", () => {
     const r = await w.putWorkout(racing, read, id, { ...body(now - 3_600_000, now), title: "Second" });
     expect(r.applied).toBe(true);
     expect(r.workout.title).toBe("Second");
+  });
+
+  it("a lost race is not retried past the invocation's statement budget", async () => {
+    const { user: p } = await authed();
+    const ctx = jobCtx();
+    const id = crypto.randomUUID();
+    const now = ctx.clock.now();
+    await w.putWorkout(ctx, authedBatch(ctx.db, p), id, body(now - 3_600_000, now - 1000));
+    // Every read loses the race, and one attempt already spends the whole budget.
+    const racing: Ctx = { ...jobCtx(), cfg: { ...ctx.cfg, d1Budget: 1 } };
+    const read = authedBatch(racing.db, p);
+    const origRead = read.read.bind(read);
+    let reads = 0;
+    read.read = (async (...stmts: Parameters<typeof origRead>) => {
+      const out = await origRead(...stmts);
+      reads++;
+      await testDb()
+        .db.update(workouts)
+        .set({ seq: 999_000_000 + reads })
+        .where(eq(workouts.id, id));
+      return out;
+    }) as typeof read.read;
+    const err = await w
+      .putWorkout(racing, read, id, { ...body(now - 3_600_000, now), title: "Second" })
+      .catch((e) => e);
+    // The abort itself, which the error boundary answers with 409 "saved twice at once"; no second attempt.
+    expect(isCondAbort(err)).toBe(true);
+    expect(reads).toBe(1);
   });
 });
 

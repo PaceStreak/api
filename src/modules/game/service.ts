@@ -19,6 +19,7 @@ import {
   type AuthedBatch,
   abortUnless,
   isCondAbort,
+  mayRetry,
   packReads,
   runBatch,
   type Stmt,
@@ -895,6 +896,7 @@ export async function recompute(
 ): Promise<Outcome & { snapshot: Snapshot }> {
   const scoped = opts.scope === undefined ? { ...opts, scope: NO_SCOPE } : opts;
   for (let attempt = 1; ; attempt++) {
+    const spentBefore = ctx.stats.statements;
     const before = attempt === 1 ? change?.before : undefined;
     const l = await load(ctx, userId, recomputeExtra(ctx, userId, scoped), change?.authed, before, true);
     const prefix = change?.apply?.(l) ?? [];
@@ -908,7 +910,9 @@ export async function recompute(
       dispatchNotified(ctx, ...p.notes.map((i) => (results[i] ?? []) as NotifyResult));
       return { ...p.outcome, snapshot: p.snap };
     } catch (err) {
-      if (!isCondAbort(err) || attempt >= MAX_ATTEMPTS) throw err;
+      // A retry re-reads without the caller's `before` statements, so the last attempt's cost is an upper bound.
+      if (!isCondAbort(err) || !mayRetry(ctx, attempt, MAX_ATTEMPTS, ctx.stats.statements - spentBefore))
+        throw err;
       ctx.log.info("recompute lost a race; retrying", { attempt });
     }
   }

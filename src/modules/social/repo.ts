@@ -442,8 +442,11 @@ export const insertReport = (db: Db, v: typeof reports.$inferInsert) => db.inser
 
 export type PairRow = typeof buddyPairs.$inferSelect;
 
-/** My pending and active pairs with the other person's card and both stats rows, oldest first. */
-export const myPairs = (db: Db, me: string) =>
+/**
+ * My pending and active pairs with the other person's card and both stats rows, oldest first; `p_social` says
+ * whether the other person is still social (not suspended, leaving or under age).
+ */
+export const myPairs = (db: Db, me: string, year: number) =>
   db.all<
     import("./people.ts").PersonRow & {
       id: string;
@@ -453,9 +456,10 @@ export const myPairs = (db: Db, me: string) =>
       s_weeks: string | null;
       s_days: number | null;
       s_target: number | null;
+      p_social: number;
     }
   >(
-    sql`SELECT bp.id, bp.status, bp.requested_by, bp.started_at, ${personCols()},
+    sql`SELECT bp.id, bp.status, bp.requested_by, bp.started_at, ${personCols()}, ${socialOk("p", year)} AS p_social,
         s.recent_weeks AS s_weeks, s.this_week_days AS s_days, s.this_week_target AS s_target
       FROM buddy_pairs bp
       JOIN profiles p ON p.user_id = CASE WHEN bp.user_a = ${me} THEN bp.user_b ELSE bp.user_a END
@@ -489,6 +493,13 @@ export const livePairCount = (db: Db, me: string) =>
   db.all<{ n: number }>(
     sql`SELECT (SELECT count(*) FROM buddy_pairs WHERE user_a = ${me} AND status IN ('pending', 'active'))
       + (SELECT count(*) FROM buddy_pairs WHERE user_b = ${me} AND status IN ('pending', 'active')) AS n`,
+  );
+
+/** Active pairs of `me` (an id or a subquery): accepting one more must keep both people within MAX_BUDDIES. */
+export const activePairCount = (db: Db, me: string | SQL) =>
+  db.all<{ n: number }>(
+    sql`SELECT (SELECT count(*) FROM buddy_pairs WHERE user_a = ${me} AND status = 'active')
+      + (SELECT count(*) FROM buddy_pairs WHERE user_b = ${me} AND status = 'active') AS n`,
   );
 
 /** A new pair, or an ended one reset to a fresh invite from `me`. */
@@ -625,12 +636,13 @@ const cases: Case[] = [
   { name: "social.eventById", build: (db) => eventById(db, U) },
   { name: "social.groupById", build: (db) => groupById(db, U) },
   { name: "social.challengeById", build: (db) => challengeById(db, U) },
-  { name: "social.myPairs", build: (db) => myPairs(db, U) },
+  { name: "social.myPairs", build: (db) => myPairs(db, U, Y) },
   { name: "social.statsRows", build: (db) => statsRows(db, sql`(${U}, ${V})`) },
   { name: "social.pairById", build: (db) => pairById(db, U) },
   { name: "social.profileWhere", build: (db) => profileWhere(db, otherInPair(U, V)) },
   { name: "social.pairOf", build: (db) => pairOf(db, sql`${U}`, H) },
   { name: "social.livePairCount", build: (db) => livePairCount(db, U) },
+  { name: "social.activePairCount", build: (db) => activePairCount(db, U) },
   { name: "social.upsertPair", build: (db) => upsertPair(db, { id: U, a: U, b: V, me: U }, 0) },
   { name: "social.activatePair", build: (db) => activatePair(db, U, 0) },
   { name: "social.endPair", build: (db) => endPair(db, U, V, 0)[0] ?? sql`` },

@@ -69,3 +69,43 @@ describe("group joins", () => {
     expect(joins).toEqual([friend.handle]);
   });
 });
+
+describe("buddies", () => {
+  it("accepting an invite never takes someone past five buddies", async () => {
+    const hub = await person();
+    const friends = [];
+    for (let i = 0; i < 6; i++) {
+      const f = await person();
+      await post(f.token, `/v1/people/${hub.handle}/follow`);
+      friends.push(f);
+    }
+    // Six invites: each inviter has room, so all of them land.
+    const pairs = [];
+    for (const f of friends) pairs.push(await ok(await post(f.token, "/v1/buddies", { handle: hub.handle })));
+    for (const p of pairs.slice(0, 5)) await ok(await post(hub.token, `/v1/buddies/${p.id}/accept`));
+    const sixth = await post(hub.token, `/v1/buddies/${pairs[5].id}/accept`);
+    expect(sixth.status).toBe(409);
+    const active = ((await ok(await api("/v1/buddies", { token: hub.token }))) as Json[]).filter(
+      (p) => p.status === "active",
+    );
+    expect(active).toHaveLength(5);
+  }, 60_000);
+});
+
+describe("buddies who are leaving", () => {
+  it("a buddy who is no longer social shows no weekly progress, but the pair can still be ended", async () => {
+    const a = await person();
+    const b = await person();
+    await post(b.token, `/v1/people/${a.handle}/follow`);
+    const pair = await ok(await post(a.token, "/v1/buddies", { handle: b.handle }));
+    await ok(await post(b.token, `/v1/buddies/${pair.id}/accept`));
+    const view = async () => ((await ok(await api("/v1/buddies", { token: a.token }))) as Json[])[0];
+    expect(await view()).toHaveProperty("them");
+    await db.update(profiles).set({ deletionScheduledAt: Date.now() }).where(eq(profiles.userId, b.userId));
+    const after = await view();
+    expect(after.id).toBe(pair.id);
+    for (const key of ["them", "me", "current", "longest", "weeks"]) expect(after).not.toHaveProperty(key);
+    expect(after.buddy).not.toHaveProperty("current_streak");
+    expect((await post(a.token, `/v1/buddies/${pair.id}/end`)).status).toBe(204);
+  });
+});

@@ -691,11 +691,17 @@ export async function listBuddies(ctx: Ctx, authed: AuthedBatch) {
   const uid = authed.userId;
   const [user, meRows, pairs, mine] = await authed.read(
     repo.profileOf(ctx.db, uid),
-    repo.myPairs(ctx.db, uid),
+    repo.myPairs(ctx.db, uid, utcYear(ctx)),
     repo.statsRows(ctx.db, inList([uid])),
   );
   const me = requireSocial(ctx, user, meRows[0]);
-  return pairs.map((p) => pairView(ctx, p, me, p, mine[0], statsFor([p])));
+  // A buddy who is no longer social (suspended, leaving) keeps the pair, so it can be ended, but nothing about how
+  // they are doing crosses over: the same rule the buddy nudge job follows.
+  return pairs.map((p) =>
+    p.p_social
+      ? pairView(ctx, p, me, p, mine[0], statsFor([p]))
+      : pairView(ctx, p, me, { ...p, s_user: null }, mine[0], undefined),
+  );
 }
 
 /** POST /buddies: invite someone with an accepted follow either way; one message for every "can't". */
@@ -755,14 +761,17 @@ export async function acceptBuddy(ctx: Ctx, authed: AuthedBatch, pairId: string)
   const uid = authed.userId;
   // The other person is a subquery on the pair, so everything is read in one round trip.
   const other = repo.otherInPair(pairId, uid);
-  const [user, meRows, pairs, themRows, blocks, stats, theirStats] = await authed.read(
-    repo.profileOf(ctx.db, uid),
-    repo.pairById(ctx.db, pairId),
-    repo.profileWhere(ctx.db, other),
-    repo.blocksBetween(ctx.db, uid, other),
-    repo.statsRows(ctx.db, inList([uid, other])),
-    repo.statsOf(ctx.db, other),
-  );
+  const [user, meRows, pairs, themRows, blocks, stats, theirStats, mineActive, theirsActive] =
+    await authed.read(
+      repo.profileOf(ctx.db, uid),
+      repo.pairById(ctx.db, pairId),
+      repo.profileWhere(ctx.db, other),
+      repo.blocksBetween(ctx.db, uid, other),
+      repo.statsRows(ctx.db, inList([uid, other])),
+      repo.statsOf(ctx.db, other),
+      repo.activePairCount(ctx.db, uid),
+      repo.activePairCount(ctx.db, other),
+    );
   const me = requireSocial(ctx, user, meRows[0]);
   const pair = pairs[0];
   if (pair === undefined || (pair.userA !== uid && pair.userB !== uid)) throw notFound("Not found");
@@ -771,6 +780,9 @@ export async function acceptBuddy(ctx: Ctx, authed: AuthedBatch, pairId: string)
   const them = themRows[0];
   if (them === undefined || !socialAllowed(them, utcYear(ctx)) || blocks.length > 0)
     throw conflict("This invite is no longer available");
+  // An invite checks only the inviter's count, and both may have accepted others since: the cap is held here.
+  if ((mineActive[0]?.n ?? 0) >= MAX_BUDDIES || (theirsActive[0]?.n ?? 0) >= MAX_BUDDIES)
+    throw conflict(`${MAX_BUDDIES} buddies at a time is the limit`);
   const now = ctx.clock.now();
   const [, note] = await authed.write(
     repo.activatePair(ctx.db, pair.id, now),

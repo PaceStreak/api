@@ -4,7 +4,9 @@
  * (src/db/fk-users.gen.ts), so a table added later is merged too instead of being cascaded away.
  *
  * - Sign-in material (sessions and, through them, refresh tokens; one-time codes, passkeys, recovery codes,
- *   WebAuthn challenges) is not moved: the source's credentials must not start opening the destination.
+ *   WebAuthn challenges, pending sign-in codes, trusted devices) is not moved: the source's credentials must not
+ *   start opening the destination. A trusted device moved across would let the source's browser skip the
+ *   destination's sign-in code whenever the two token versions happen to match.
  * - A row that would point an account at itself (following, blocking, pairing with yourself) is dropped.
  * - When a moved row collides with one the destination already has, the destination's row wins.
  *
@@ -26,6 +28,8 @@ export const NOT_MOVED: ReadonlySet<string> = new Set([
   "passkeys",
   "recovery_codes",
   "webauthn_challenges",
+  "email_login_challenges",
+  "trusted_devices",
 ]);
 
 // Identifiers come from the generated schema list, never from a request; quoted anyway.

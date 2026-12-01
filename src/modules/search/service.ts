@@ -39,6 +39,12 @@ export function snippet(text: string | null, q: string): string | null {
   );
 }
 
+/** The first text that contains `q` (as the LIKE matched it), else the first that is set. */
+function matching(q: string, ...texts: (string | null)[]): string | null {
+  const lq = q.toLowerCase();
+  return texts.find((t) => t?.toLowerCase().includes(lq)) ?? texts.find((t) => t) ?? null;
+}
+
 export async function search(ctx: Ctx, authed: AuthedBatch, raw: string) {
   const q = raw.trim();
   const uid = authed.userId;
@@ -57,7 +63,7 @@ export async function search(ctx: Ctx, authed: AuthedBatch, raw: string) {
       kind: "habit",
       id: h.id,
       title: `${h.emoji} ${h.name}`,
-      detail: h.archived_at !== null ? "Archived" : snippet(h.cue || h.why, q),
+      detail: h.archived_at !== null ? "Archived" : snippet(matching(q, h.cue, h.why), q),
       url: `/habits/${h.id}`,
     });
   for (const l of notes)

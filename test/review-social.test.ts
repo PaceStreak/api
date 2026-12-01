@@ -192,3 +192,15 @@ describe("meal entries", () => {
     expect(c.food_id).toBe(mine.id);
   });
 });
+
+describe("search", () => {
+  it("a habit found by its why shows the why, not the cue", async () => {
+    const { token } = await person();
+    await ok(
+      await post(token, "/v1/habits", { name: "Stretch", cue: "After coffee", why: "Fewer zzqaches" }),
+    );
+    const found = await ok(await api("/v1/search?q=zzqache", { token }));
+    const habit = found.results.find((r: Json) => r.kind === "habit");
+    expect(habit.detail).toBe("Fewer zzqaches");
+  });
+});

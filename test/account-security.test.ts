@@ -114,3 +114,29 @@ describe("security events", () => {
     for (const e of all) expect(e.label, e.kind).not.toBe(e.kind);
   });
 });
+
+describe("client crash reports", () => {
+  it("are scrubbed like server errors, so quoted data is never kept and one bug is one group", async () => {
+    const report = (value: string) => ({
+      message: `unhandled rejection: SyntaxError: Unexpected token 'Q', "${value}" is not valid JSON`,
+      stack: `SyntaxError: Unexpected token 'Q', "${value}" is not valid JSON\n    at JSON.parse (<anonymous>)\n    at load (https://app.pacestreak.com/assets/index-a1b2c3.js:1:23456)`,
+      url: "/habits",
+    });
+    for (const value of ["Quit drinking", "Stop smoking"]) {
+      const res = await api("/v1/client-errors", { json: report(value) });
+      expect(await jsonOf(res)).toEqual({ received: true });
+    }
+    const admin = await signupAs("admin");
+    const rows = await jsonOf<{ message: string; stack: string | null; count: number }[]>(
+      await api("/v1/admin/client-errors", { token: admin.token }),
+    );
+    const mine = rows.filter((r) => r.message.includes("is not valid JSON"));
+    expect(mine).toHaveLength(1);
+    expect(mine[0]?.count).toBe(2);
+    const stored = JSON.stringify(mine);
+    expect(stored).not.toContain("Quit drinking");
+    expect(stored).not.toContain("Stop smoking");
+    // Code locations are kept as they were: they are what groups a crash.
+    expect(mine[0]?.stack).toContain("index-a1b2c3.js:1:23456");
+  });
+});

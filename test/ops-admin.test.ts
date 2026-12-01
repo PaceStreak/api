@@ -130,7 +130,8 @@ describe("client errors", () => {
   });
 
   it("groups repeats, keeps paths only, and lists and resolves for admins", async () => {
-    const message = `TypeError ${crypto.randomUUID()}`;
+    // Unique in this file without an id: ids in a message are scrubbed to `<id>`.
+    const message = "TypeError: the grouping test";
     const report = {
       message,
       stack: "TypeError\n  at x (a.js:1:1)",

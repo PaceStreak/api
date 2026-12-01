@@ -101,12 +101,15 @@ export interface ClientErrorIn {
 
 /**
  * No authentication and no user id: a crash on the sign-in screen must be reportable, and a crash report is not a
- * reason to know who someone is. The URL is cut to its path, because query strings carry reset tokens.
+ * reason to know who someone is. The URL is cut to its path, because query strings carry reset tokens. The message
+ * and the stack's non-frame lines are scrubbed like a server error's (`scrubMessage`): an error message can quote
+ * what the person typed or loaded (a JSON.parse error quotes the text), and the groups are emailed to the admins.
+ * Blanking those values also keeps one bug in one group.
  */
 export async function reportClientError(ctx: Ctx, body: ClientErrorIn, userAgent: string | undefined) {
   const now = ctx.clock.now();
-  const message = body.message.slice(0, 500);
-  const stack = body.stack ? body.stack.slice(0, 4000) : null;
+  const message = scrub(body.message.slice(0, 500));
+  const stack = body.stack ? scrubClientStack(body.stack.slice(0, 4000)) : null;
   const [rows] = await writeBatch(ctx, [
     repo.upsertClientError(ctx.db, {
       id: uuid7(now),
@@ -211,13 +214,31 @@ export async function recordDeadLetters(ctx: Ctx, letters: readonly DeadLetter[]
  * vary per request blanked (quoted values, addresses, ids, long numbers). Same bug, same text, so it groups.
  */
 export function scrubMessage(message: string): string {
-  return (message.split(LINE_BREAK)[0] ?? "")
-    .slice(0, 300)
-    .replace(/(["'`])[^"'`]*\1/g, "$1...$1")
+  return scrub((message.split(LINE_BREAK)[0] ?? "").slice(0, 300));
+}
+
+/** `scrubMessage`'s replacements on any text, every line kept. */
+function scrub(text: string): string {
+  return text
+    .replace(/(["'`])[^"'`\r\n]*\1/g, "$1...$1")
     .replace(/[^\s@]+@[^\s@]+/g, "<email>")
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "<id>")
     .replace(/\b[0-9a-f]{16,}\b/gi, "<hex>")
     .replace(/\d{4,}/g, "<n>");
+}
+
+/** A stack frame in V8 (`    at f (url:1:2)`) or Firefox/Safari (`f@url:1:2`) form: a code location, kept as is. */
+const FRAME = /^\s*at\s|@\S*:\d+(:\d+)?\s*$/;
+
+/**
+ * A browser stack with every line that is not a frame scrubbed. V8 starts the stack with the error's message,
+ * which is as likely to quote data as the message itself.
+ */
+function scrubClientStack(stack: string): string {
+  return stack
+    .split(/\r\n|\n/)
+    .map((line) => (FRAME.test(line) ? line : scrub(line)))
+    .join("\n");
 }
 
 /** The stack's frames only (the first line repeats the message), at most ten. Code locations, never data. */

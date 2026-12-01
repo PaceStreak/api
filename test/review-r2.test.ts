@@ -17,6 +17,7 @@ import { buddyClock } from "../src/jobs/tasks/buddies.ts";
 import { b64urlEncode } from "../src/lib/b64url.ts";
 import { totpAt } from "../src/lib/crypto/totp.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
+import { snippet } from "../src/modules/search/service.ts";
 import { signupAs } from "./fixtures/admin.ts";
 import { Client, loginToken, otpCode, PASSWORD, register, sent, signup } from "./fixtures/auth.ts";
 import { useFixedClock } from "./fixtures/clock.ts";
@@ -455,5 +456,18 @@ describe("security notices by email", () => {
     });
     expect(login.status).toBe(200);
     expect(otpCode("sign-in", me.email)).not.toBeNull();
+  });
+});
+
+describe("search snippets", () => {
+  it("land on the match when lowercasing changes the text's length", () => {
+    // "İ" lowercases to two code points ("i" and a combining dot), so offsets in the lowercased text run ahead.
+    const text = `${"İ".repeat(100)} hill repeats ${"a".repeat(100)}`;
+    const out = snippet(text, "HILL") ?? "";
+    expect(out).toContain("hill repeats");
+    expect(out.startsWith("…")).toBe(true);
+    // A match that is itself such a letter.
+    const turkish = `${"x".repeat(150)} İstanbul ${"y".repeat(150)}`;
+    expect(snippet(turkish, "i̇stanbul")).toContain("İstanbul");
   });
 });

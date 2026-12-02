@@ -56,6 +56,11 @@ const RACES: Readonly<Record<string, RaceSpec>> = {
   },
 };
 const MAX_WEEKS = 25;
+/**
+ * How far ahead a race may be. A farther one would start its plan years from now, and near the end of the calendar
+ * the weeks after the race run past 9999-12-31, which no date here can hold.
+ */
+const MAX_DAYS_AHEAD = 731;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 export class RacePlanError extends Error {}
@@ -83,6 +88,8 @@ export function buildRacePlan(
   let first = weekStart(today, weekStartsOn);
   const raceWeek = weekStart(raceDate, weekStartsOn);
   if (raceDate <= today) throw new RacePlanError("The race has to be in the future");
+  if (daysBetween(today, raceDate) > MAX_DAYS_AHEAD)
+    throw new RacePlanError("Pick a race within the next two years");
   let weeksToRace = Math.floor(daysBetween(first, raceWeek) / 7) + 1;
   if (weeksToRace < spec.minWeeks)
     throw new RacePlanError(

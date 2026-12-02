@@ -14,6 +14,8 @@ export const APP_ORIGIN = "https://app.pacestreak.com";
 export interface CallOptions {
   method?: string;
   json?: unknown;
+  /** A raw body, sent as is with whatever Content-Type `headers` gives (the fuzzer's malformed requests). */
+  body?: string | Uint8Array;
   headers?: Record<string, string>;
   /** `Authorization: Bearer <token>` once AUTH lands. */
   token?: string;
@@ -21,7 +23,7 @@ export interface CallOptions {
 
 export function api(path: string, opts: CallOptions = {}): Promise<Response> {
   const headers: Record<string, string> = { ...opts.headers };
-  let body: string | undefined;
+  let body: string | Uint8Array | undefined = opts.body;
   if (opts.json !== undefined) {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(opts.json);

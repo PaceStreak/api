@@ -29,7 +29,7 @@ import type { ConsumerRegistry } from "../../jobs/consumer.ts";
 import { enqueue } from "../../jobs/dispatch.ts";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors.ts";
 import { pyRound } from "../../lib/format.ts";
-import { addDays, localDate, monthKey, seasonId, weekStart, zone } from "../../lib/time.ts";
+import { addDays, daysBetween, localDate, monthKey, seasonId, weekStart, zone } from "../../lib/time.ts";
 import { uuid7 } from "../../lib/uuid7.ts";
 import { dispatchNotified, type NotifyResult, type notify, notifyMany } from "../notifications/service.ts";
 import { learnReminderHour } from "./engine/quests.ts";
@@ -1002,6 +1002,9 @@ export async function cancelWager(ctx: Ctx, authed: AuthedBatch, week: string) {
       authed,
       apply: (l) => {
         const snap = snapshotOf(l);
+        // Wagers are only ever placed on this week or the next, so a week further out holds none: answer as for any
+        // week without one, rather than doing date arithmetic on it (9999-12-31 ran past the last date addDays holds).
+        if (Math.abs(daysBetween(snap.today, week)) > 366) return [];
         const thisWeek = weekStart(snap.today, snap.profile.weekStartsOn);
         // The week holding most of the wager's days under today's week start (see computeChain).
         const held = weekStart(addDays(week, 3), snap.profile.weekStartsOn);

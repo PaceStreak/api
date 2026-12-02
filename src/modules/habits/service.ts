@@ -723,6 +723,16 @@ interface Preview {
   merge: boolean;
 }
 
+/**
+ * Most new days one import writes. Each is a row plus two index entries against D1's 100,000 rows written a day on
+ * Free (src/lib/plan.ts), which every account and production share; a file of years of daily habits would spend it
+ * in one request. The most recent days go first, days already logged are skipped, so importing the file again
+ * continues with the next older ones.
+ */
+export const IMPORT_MAX_DAYS = 5000;
+/** Days further back than this aren't imported: a history reaching 1549 is a malformed file, not a streak. */
+export const IMPORT_MAX_YEARS = 10;
+
 function importPlan(st: State, parsed: readonly ImportedHabit[]) {
   const live = st.habits.filter((h) => h.archivedAt === null);
   const byName = new Map(live.map((h) => [casefold(h.name), h]));
@@ -730,9 +740,34 @@ function importPlan(st: State, parsed: readonly ImportedHabit[]) {
   const fresh = new Set(parsed.map((p) => casefold(p.name)).filter((k) => !byName.has(k)));
   if (live.length + fresh.size > MAX_HABITS)
     throw conflict(`That would make more than ${MAX_HABITS} habits. Archive some first.`);
+  const earliest = addDays(st.today, -IMPORT_MAX_YEARS * 366);
+  const known = new Set(st.logs.map((l) => `${l.habitId}|${l.day}`));
+  // Every day in range not logged yet, once per habit (a merged column's repeat of a day counts once).
+  const candidates: { column: number; key: string; day: string; amount: number }[] = [];
+  const seen = new Set<string>();
+  let tooOld = 0;
+  parsed.forEach((p, column) => {
+    const key = casefold(p.name);
+    const existing = byName.get(key);
+    for (const [day, amount] of p.days) {
+      if (day > st.today) continue;
+      if (day < earliest) {
+        tooOld++;
+        continue;
+      }
+      const id = `${key}|${day}`;
+      if (seen.has(id) || (existing !== undefined && known.has(`${existing.id}|${day}`))) continue;
+      seen.add(id);
+      candidates.push({ column, key, day, amount });
+    }
+  });
+  candidates.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.column - b.column));
+  const chosen = candidates.slice(0, IMPORT_MAX_DAYS);
+  const byColumn = parsed.map(() => [] as [string, number][]);
+  for (const c of chosen) byColumn[c.column]?.push([c.day, c.amount]);
   const named = new Set<string>();
-  const preview: Preview[] = parsed.map((p) => {
-    const days = [...p.days.keys()].filter((d) => d <= st.today).sort();
+  const preview: Preview[] = parsed.map((p, column) => {
+    const days = (byColumn[column] ?? []).map(([d]) => d).sort();
     const key = casefold(p.name);
     const merge = byName.has(key) || named.has(key);
     if (days.length > 0) named.add(key);
@@ -744,7 +779,14 @@ function importPlan(st: State, parsed: readonly ImportedHabit[]) {
       merge,
     };
   });
-  return { live, byName, preview };
+  return {
+    live,
+    byName,
+    preview,
+    byColumn,
+    remaining: candidates.length - chosen.length,
+    tooOld,
+  };
 }
 
 /** About 200 KB of JSON per statement keeps each well inside D1's statement and parameter limits. */
@@ -768,11 +810,11 @@ export async function importHabits(
     throw err;
   }
   if (dryRun) {
-    const { preview } = importPlan(await readState(ctx, authed), parsed);
-    return { habits: preview, imported_days: 0 };
+    const { preview, remaining, tooOld } = importPlan(await readState(ctx, authed), parsed);
+    return { habits: preview, imported_days: 0, remaining_days: remaining, too_old_days: tooOld };
   }
   return mutate(ctx, authed.userId, authed, false, (st) => {
-    const { live, byName, preview } = importPlan(st, parsed);
+    const { live, byName, preview, byColumn, remaining, tooOld } = importPlan(st, parsed);
     const stmts: Stmt[] = [];
     const known = new Set(st.logs.map((l) => `${l.habitId}|${l.day}`));
     const fresh: [string, string, string, number][] = [];
@@ -780,8 +822,8 @@ export async function importHabits(
     const created: HabitRow[] = [];
     const starts: { id: string; day: string }[] = [];
     let position = live.length;
-    for (const p of parsed) {
-      const days = [...p.days].filter(([d]) => d <= st.today);
+    for (const [column, p] of parsed.entries()) {
+      const days = byColumn[column] ?? [];
       if (days.length === 0) continue;
       const sorted = days.map(([d]) => d).sort();
       const first = sorted[0] as string;
@@ -866,7 +908,15 @@ export async function importHabits(
       if (size >= JSON_CHUNK) flush();
     }
     flush();
-    return { stmts, result: { habits: preview, imported_days: fresh.length } };
+    return {
+      stmts,
+      result: {
+        habits: preview,
+        imported_days: fresh.length,
+        remaining_days: remaining,
+        too_old_days: tooOld,
+      },
+    };
   });
 }
 

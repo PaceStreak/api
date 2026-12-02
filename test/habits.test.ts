@@ -11,7 +11,7 @@ import { uuid7 } from "../src/lib/uuid7.ts";
 import * as game from "../src/modules/game/service.ts";
 import { BACKFILL_DAYS, MAX_HABITS } from "../src/modules/habits/schemas.ts";
 import * as habits from "../src/modules/habits/service.ts";
-import { actionUrl, sign } from "../src/modules/habits/service.ts";
+import { actionUrl, IMPORT_MAX_DAYS, sign } from "../src/modules/habits/service.ts";
 import * as insights from "../src/modules/insights/service.ts";
 import { authedBatch, testDb } from "./fixtures/db.ts";
 import { person } from "./fixtures/game.ts";
@@ -134,6 +134,64 @@ describe("habit route budgets", () => {
     await insights.insights(i, authedBatch(i.db, principal));
     expect(i.stats.roundTrips).toBe(1);
   }, 120_000);
+});
+
+describe("a habit import's size", () => {
+  // Staging, 1 December: a 4.9 MB Loop export previewed 95,777 days a habit back to 1549. Written for real, that is
+  // about 766,000 rows against the 100,000 rows written a day the whole account shares on Free.
+  const csv = (habits: number, from: number, days: number) => {
+    const names = Array.from({ length: habits }, (_, i) => `Habit ${i}`);
+    const rows = Array.from({ length: days }, (_, d) =>
+      [addDays(TODAY(), -from - d), ...names.map(() => "1")].join(","),
+    );
+    return `${["Date", ...names].join(",")}\n${rows.join("\n")}\n`;
+  };
+  const send = (token: string, body: string, dry: boolean) =>
+    upload(
+      token,
+      "/v1/habits/import",
+      { name: "habits.csv", data: body, type: "text/csv" },
+      { dry_run: String(dry) },
+    );
+  type Result = {
+    imported_days: number;
+    remaining_days: number;
+    too_old_days: number;
+    habits: { days: number }[];
+  };
+
+  it("writes the most recent days up to the cap, and importing again continues with older ones", async () => {
+    const { token } = await person();
+    // 2 habits x 3,000 days (about 8 years): 6,000 new days, over the 5,000 cap.
+    const file = csv(2, 1, 3000);
+    const preview = await jsonOf<Result>(await send(token, file, true));
+    expect(preview.habits.reduce((n, h) => n + h.days, 0)).toBe(IMPORT_MAX_DAYS);
+    expect(preview.remaining_days).toBe(6000 - IMPORT_MAX_DAYS);
+    const first = await send(token, file, false);
+    expect(first.status, await first.clone().text()).toBe(200);
+    expect(Number(first.headers.get("X-D1-Statements"))).toBeLessThanOrEqual(45);
+    expect(await jsonOf<Result>(first)).toMatchObject({
+      imported_days: IMPORT_MAX_DAYS,
+      remaining_days: 1000,
+    });
+    const second = await jsonOf<Result>(await send(token, file, false));
+    expect(second).toMatchObject({ imported_days: 1000, remaining_days: 0 });
+    const third = await jsonOf<Result>(await send(token, file, false));
+    expect(third).toMatchObject({ imported_days: 0, remaining_days: 0 });
+  }, 120_000);
+
+  it("leaves out days more than ten years back, and says how many", async () => {
+    const { token } = await person();
+    // 100 days ending eleven years ago, then 10 recent ones.
+    const old = csv(1, 11 * 366, 100)
+      .trim()
+      .split("\n")
+      .slice(1);
+    const recent = csv(1, 1, 10).trim().split("\n");
+    const body = `${[...recent, ...old].join("\n")}\n`;
+    const res = await jsonOf<Result>(await send(token, body, false));
+    expect(res).toMatchObject({ imported_days: 10, too_old_days: 100, remaining_days: 0 });
+  });
 });
 
 describe("habit bulk writes on the Free plan's statement budget", () => {

@@ -192,7 +192,7 @@ const OVERRIDES: Record<string, (w: World) => Record<string, unknown>> = {
     endpoint: "https://fcm.googleapis.com/fcm/send/fuzz",
     keys: {
       p256dh: "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM",
-      auth: "tBHItJI5svbpez7KI4CCXg",
+      auth: "tBHItJI5svbpez7KI4CCXg", // gitleaks:allow (a sample push-subscription key, not a secret)
     },
   }),
   "POST /v1/admin/users/{user_id}/merge": (w) => ({ into: w.other.userId, confirm_email: w.victim.email }),

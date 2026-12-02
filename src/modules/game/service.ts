@@ -1003,7 +1003,9 @@ export async function cancelWager(ctx: Ctx, authed: AuthedBatch, week: string) {
       apply: (l) => {
         const snap = snapshotOf(l);
         const thisWeek = weekStart(snap.today, snap.profile.weekStartsOn);
-        if (week < thisWeek || (week === thisWeek && snap.chains[0].result.thisWeekDays > 0))
+        // The week holding most of the wager's days under today's week start (see computeChain).
+        const held = weekStart(addDays(week, 3), snap.profile.weekStartsOn);
+        if (held < thisWeek || (held === thisWeek && snap.chains[0].result.thisWeekDays > 0))
           throw conflict("That wager is already under way");
         l.inputs.wagers = l.inputs.wagers.filter((w) => w.weekStart !== week);
         return [repo.deleteWager(ctx.db, authed.userId, week)];

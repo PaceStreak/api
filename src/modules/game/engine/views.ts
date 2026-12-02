@@ -121,7 +121,11 @@ export function wagerState(snap: Snapshot) {
   const main = snap.chains[0];
   const thisWeek = weekStart(snap.today, snap.profile.weekStartsOn);
   const nextWeek = addDays(thisWeek, 7);
-  const byWeek = new Map(snap.wagers.map((w) => [w.weekStart, w]));
+  // Keyed by the week that holds most of the wager's days under the current week start (computeChain does the same),
+  // so a wager made before a change of week start is still this week's; `week_start` stays the stored one, which
+  // DELETE /me/wager/{week} names.
+  const heldBy = (w: { weekStart: string }) => weekStart(addDays(w.weekStart, 3), snap.profile.weekStartsOn);
+  const byWeek = new Map(snap.wagers.map((w) => [heldBy(w), w]));
   const won = new Set(main.result.wagersWon);
   const thisCell = main.result.weeks[main.result.weeks.length - 1];
   const thisDays = thisCell?.days ?? 0;
@@ -132,7 +136,7 @@ export function wagerState(snap: Snapshot) {
     if (w === undefined) return null;
     const status =
       won.has(week) || (week === thisWeek && thisDays >= w.days) ? "won" : week >= thisWeek ? "open" : "lost";
-    return { week_start: week, days: w.days, done: week === thisWeek ? thisDays : null, status };
+    return { week_start: w.weekStart, days: w.days, done: week === thisWeek ? thisDays : null, status };
   };
   const blocked = (week: string): string | null => {
     if (snap.wagers.some((w) => w.weekStart.slice(0, 7) === week.slice(0, 7))) return "One wager a month.";
@@ -142,7 +146,7 @@ export function wagerState(snap: Snapshot) {
     return null;
   };
   let lastClosed: string | null = null;
-  for (const w of snap.wagers) if (w.weekStart < thisWeek) lastClosed = w.weekStart;
+  for (const w of snap.wagers) if (heldBy(w) < thisWeek) lastClosed = heldBy(w);
   const options: WagerOption[] = (
     [
       ["this", thisWeek],

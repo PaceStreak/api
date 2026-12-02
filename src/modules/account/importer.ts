@@ -246,6 +246,33 @@ function validSplits(raw: unknown): { m: number; sec: number }[] {
   return out;
 }
 
+const HOUR_MS = 3_600_000;
+/** The westernmost and easternmost UTC offsets in use: -12:00 and +14:00 (Kiritimati). */
+const MIN_OFFSET_MS = -12 * HOUR_MS;
+const MAX_OFFSET_MS = 14 * HOUR_MS;
+
+/**
+ * The day (and hour, when given and consistent) an export says a session was on, if some real UTC offset shows the
+ * instant on that wall-clock day; null for anything else. A session keeps the day it was logged on, in the zone it
+ * was logged in, however far its owner has moved since.
+ */
+export function exportedLocal(
+  started: number,
+  date: unknown,
+  hour: unknown,
+): { date: string; hour: number | null } | null {
+  const day = isoDate(date);
+  if (day === null) return null;
+  const start = Date.parse(`${day}T00:00:00Z`);
+  if (!(start - started <= MAX_OFFSET_MS && start + 24 * HOUR_MS - started > MIN_OFFSET_MS)) return null;
+  if (typeof hour === "number" && Number.isInteger(hour) && hour >= 0 && hour <= 23) {
+    const wall = start + hour * HOUR_MS;
+    if (wall - started <= MAX_OFFSET_MS && wall + HOUR_MS - started > MIN_OFFSET_MS)
+      return { date: day, hour };
+  }
+  return { date: day, hour: null };
+}
+
 /** Epoch ms of `date` at 12:00 local time in `tz` (legacy daily weights land at local midday). */
 export function localNoon(date: string, tz: string): number {
   const target = Date.parse(`${date}T12:00:00Z`);
@@ -498,7 +525,13 @@ function workoutSection(pl: Planner, items: unknown[]) {
       continue;
     }
     pl.ex.workoutOwners.set(id, pl.userId);
-    const local = localParts(started, pl.ex.tz);
+    // The exported day wins over the importer's zone; its hour too, else the zone's when that agrees on the day.
+    const here = localParts(started, pl.ex.tz);
+    const kept = exportedLocal(started, raw.local_date, raw.local_hour);
+    const local = {
+      date: kept?.date ?? here.date,
+      hour: kept === null ? here.hour : (kept.hour ?? (here.date === kept.date ? here.hour : null)),
+    };
     const ref = (map: Record<string, string>, v: unknown) => map[pyStrOf(v ?? null)] ?? null;
     pl.rows.workouts.push({
       id,

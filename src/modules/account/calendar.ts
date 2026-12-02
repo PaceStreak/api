@@ -97,6 +97,7 @@ export function buildCalendar(
   workouts: readonly CalendarWorkout[],
   pauses: readonly CalendarPause[] = [],
   trainingDays: number | null = null,
+  /** The Monday of the current week. */
   weekAnchor: string | null = null,
 ): string {
   const ts = stamp(now);
@@ -138,11 +139,14 @@ export function buildCalendar(
   }
   if (trainingDays && weekAnchor) {
     const days = BYDAY.filter((_, i) => trainingDays & (1 << i)).join(",");
+    // DTSTART is itself the first instance (RFC 5545 §3.8.5.3), so it is the week's first planned day, not its
+    // Monday: a Monday that is no training day would show up as one.
+    const first = BYDAY.findIndex((_, i) => trainingDays & (1 << i));
     lines.push(
       "BEGIN:VEVENT",
       "UID:planned-training@pacestreak.com",
       `DTSTAMP:${ts}`,
-      `DTSTART;VALUE=DATE:${compact(weekAnchor)}`,
+      `DTSTART;VALUE=DATE:${compact(addDays(weekAnchor, Math.max(0, first)))}`,
       `RRULE:FREQ=WEEKLY;BYDAY=${days}`,
       "SUMMARY:Planned training day",
       "TRANSP:TRANSPARENT",

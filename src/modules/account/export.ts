@@ -186,6 +186,7 @@ export function buildExport(now: number, r: ExportRows): Record<string, unknown>
       notes: w.notes,
       started_at: toWire(w.startedAt),
       local_date: w.localDate,
+      local_hour: w.localHour,
       duration_sec: w.durationSec,
       distance_m: w.distanceM,
       elevation_m: w.elevationM,

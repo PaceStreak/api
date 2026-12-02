@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { atLocalHour, groupByLocalHour, hoursByZone, zonesAtHour } from "../../src/jobs/zones.ts";
+import { atLocalHour, dueHours, groupByLocalHour, hoursByZone, zonesAtHour } from "../../src/jobs/zones.ts";
 
 /** Fixed-offset zones, in minutes east of UTC: the oracle is plain arithmetic. */
 const FIXED: Record<string, number> = {
@@ -27,6 +27,15 @@ const instant = fc.integer({ min: Date.UTC(2020, 0, 1), max: Date.UTC(2035, 0, 1
 /** Independent oracle for any zone: a different Intl entry point than lib/time's formatter. */
 function oracleHour(ms: number, tz: string): number {
   return Number(new Date(ms).toLocaleString("en-GB", { timeZone: tz, hour: "2-digit", hourCycle: "h23" }));
+}
+
+/** The oracle's due hours: the local hour, plus those a forward jump of two or three hours skipped since an hour ago. */
+function oracleDue(ms: number, tz: string): number[] {
+  const h = oracleHour(ms, tz);
+  const gap = (h - oracleHour(ms - 3_600_000, tz) + 24) % 24;
+  const out = [h];
+  if (gap >= 2 && gap <= 3) for (let b = 1; b < gap; b++) out.push((h - b + 24) % 24);
+  return out;
 }
 
 describe("zones", () => {
@@ -58,7 +67,7 @@ describe("zones", () => {
     );
   });
 
-  it("atLocalHour keeps exactly the rows whose target is their local hour", () => {
+  it("atLocalHour keeps exactly the rows whose target is due (their local hour, or one a spring-forward skipped)", () => {
     const rows = fc.array(
       fc.record({ tz: fc.constantFrom(...ALL), hour: fc.option(fc.integer({ min: 0, max: 23 })) }),
       { maxLength: 60 },
@@ -71,7 +80,7 @@ describe("zones", () => {
           (r) => r.hour,
           ms,
         );
-        const expected = rs.filter((r) => r.hour !== null && oracleHour(ms, r.tz) === r.hour);
+        const expected = rs.filter((r) => r.hour !== null && oracleDue(ms, r.tz).includes(r.hour));
         expect(kept).toEqual(expected);
       }),
       { numRuns: 300 },
@@ -81,7 +90,7 @@ describe("zones", () => {
   it("zonesAtHour agrees with the oracle", () => {
     fc.assert(
       fc.property(instant, fc.integer({ min: 0, max: 23 }), (ms, hour) => {
-        const want = ALL.filter((tz) => oracleHour(ms, tz) === hour);
+        const want = ALL.filter((tz) => oracleDue(ms, tz).includes(hour));
         expect(zonesAtHour(ALL, hour, ms).sort()).toEqual(want.sort());
       }),
     );
@@ -98,6 +107,29 @@ describe("zones", () => {
     // Lord Howe shifts by 30 minutes: +10:30 in winter, +11 in summer.
     expect(h("Australia/Lord_Howe", Date.UTC(2026, 6, 1, 0, 0))).toBe(10);
     expect(h("Australia/Lord_Howe", Date.UTC(2026, 0, 1, 0, 0))).toBe(11);
+  });
+
+  it.each([
+    // [zone, instant, due hours]: the first hour after a gap also carries the hour the gap skipped.
+    ["America/New_York", Date.UTC(2026, 2, 8, 7, 2), [3, 2]],
+    ["America/New_York", Date.UTC(2026, 2, 8, 8, 2), [4]],
+    ["America/New_York", Date.UTC(2026, 2, 8, 6, 47), [1]],
+    ["Europe/London", Date.UTC(2026, 2, 29, 1, 17), [2, 1]],
+    ["America/Santiago", Date.UTC(2026, 8, 6, 4, 32), [1, 0]],
+    ["America/Havana", Date.UTC(2026, 2, 8, 5, 2), [1, 0]],
+    ["Australia/Sydney", Date.UTC(2026, 9, 3, 16, 2), [3, 2]],
+    // Lord Howe's half-hour jump leaves 02:30-02:59, so nothing is skipped.
+    ["Australia/Lord_Howe", Date.UTC(2026, 9, 3, 15, 32), [2]],
+    // A fall-back repeats an hour: it is simply due again (the jobs' dedupe keys hold it to once).
+    ["America/New_York", Date.UTC(2026, 10, 1, 6, 2), [1]],
+    ["Europe/London", Date.UTC(2026, 9, 25, 1, 47), [1]],
+    // Fixed offsets, including the far ends and the odd ones, never skip.
+    ["Pacific/Kiritimati", Date.UTC(2026, 11, 31, 10, 2), [0]],
+    ["Pacific/Pago_Pago", Date.UTC(2027, 0, 1, 10, 2), [23]],
+    ["Asia/Kathmandu", Date.UTC(2026, 11, 31, 18, 17), [0]],
+    ["Asia/Kolkata", Date.UTC(2026, 11, 31, 18, 32), [0]],
+  ] as const)("dueHours(%s, %i) is %j", (tz, ms, want) => {
+    expect(dueHours(tz, ms)).toEqual(want);
   });
 
   it("invalid and missing zones count as UTC", () => {

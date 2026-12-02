@@ -6,6 +6,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # A push whose run GitHub never created (1 December, eda7318) can be checked by hand.
+  workflow_dispatch:
 
 permissions:
   contents: read

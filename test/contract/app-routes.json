@@ -18,7 +18,7 @@
     "src/lib/photos.ts:185"
   ],
   "DELETE /v1/chains/:param": [
-    "src/routes/settings/Training.tsx:152"
+    "src/routes/settings/Training.tsx:158"
   ],
   "DELETE /v1/challenges/:param": [
     "src/routes/social/ChallengeDetail.tsx:163"
@@ -30,10 +30,10 @@
     "src/routes/social/EventDetail.tsx:61"
   ],
   "DELETE /v1/events/:param/kudos": [
-    "src/components/social.tsx:163"
+    "src/components/social.tsx:165"
   ],
   "DELETE /v1/gear/:param": [
-    "src/routes/settings/GearSettings.tsx:70"
+    "src/routes/settings/GearSettings.tsx:75"
   ],
   "DELETE /v1/groups/:param": [
     "src/routes/social/GroupDetail.tsx:113"
@@ -45,7 +45,7 @@
     "src/routes/social/GroupDetail.tsx:362"
   ],
   "DELETE /v1/gyms/:param": [
-    "src/routes/settings/GymSettings.tsx:58"
+    "src/routes/settings/GymSettings.tsx:63"
   ],
   "DELETE /v1/habit-routines/:param": [
     "src/components/HabitRoutines.tsx:109"
@@ -141,7 +141,7 @@
   ],
   "GET /v1/blocks/active": [
     "src/components/RaceAndBlocks.tsx:98",
-    "src/routes/log/LiveWorkout.tsx:251"
+    "src/routes/log/LiveWorkout.tsx:254"
   ],
   "GET /v1/body-metrics": [
     "src/routes/progress/Body.tsx:48"
@@ -159,7 +159,7 @@
     "src/routes/settings/Training.tsx:21"
   ],
   "GET /v1/challenges": [
-    "src/routes/Today.tsx:99",
+    "src/routes/Today.tsx:102",
     "src/routes/social/Challenges.tsx:47",
     "src/routes/social/GroupDetail.tsx:70"
   ],
@@ -170,7 +170,7 @@
     "src/routes/social/Challenges.tsx:133"
   ],
   "GET /v1/coach/today": [
-    "src/routes/Today.tsx:106"
+    "src/routes/Today.tsx:109"
   ],
   "GET /v1/coaching": [
     "src/routes/You.tsx:34",
@@ -192,21 +192,21 @@
     "src/routes/social/EventDetail.tsx:31"
   ],
   "GET /v1/exercise-notes": [
-    "src/lib/queries.ts:138",
+    "src/lib/queries.ts:143",
     "src/lib/queries.ts:54"
   ],
   "GET /v1/exercises/:param/history": [
     "src/routes/library/ExerciseDetail.tsx:30"
   ],
   "GET /v1/exercises/custom": [
-    "src/lib/queries.ts:114",
+    "src/lib/queries.ts:119",
     "src/lib/queries.ts:49"
   ],
   "GET /v1/feed": [
     "src/routes/social/Feed.tsx:15"
   ],
   "GET /v1/gear": [
-    "src/lib/queries.ts:129",
+    "src/lib/queries.ts:134",
     "src/lib/queries.ts:52"
   ],
   "GET /v1/groups": [
@@ -226,14 +226,14 @@
     "src/routes/social/GroupDetail.tsx:66"
   ],
   "GET /v1/gyms": [
-    "src/lib/queries.ts:133",
+    "src/lib/queries.ts:138",
     "src/lib/queries.ts:51"
   ],
   "GET /v1/habit-routines": [
     "src/components/HabitRoutines.tsx:21"
   ],
   "GET /v1/habits": [
-    "src/lib/queries.ts:142",
+    "src/lib/queries.ts:147",
     "src/lib/queries.ts:53",
     "src/routes/habits/Habits.tsx:33"
   ],
@@ -244,7 +244,7 @@
     "src/routes/habits/HabitDetail.tsx:38"
   ],
   "GET /v1/habits/catalog": [
-    "src/lib/queries.ts:146"
+    "src/lib/queries.ts:151"
   ],
   "GET /v1/handles/:param": [
     "src/routes/Welcome.tsx:62",
@@ -261,7 +261,8 @@
     "src/routes/social/Leaderboards.tsx:35"
   ],
   "GET /v1/library": [
-    "src/lib/queries.ts:113",
+    "src/lib/queries.ts:114",
+    "src/lib/queries.ts:118",
     "src/lib/queries.ts:48"
   ],
   "GET /v1/me": [
@@ -296,14 +297,14 @@
     "src/routes/MonthRecap.tsx:37"
   ],
   "GET /v1/me/records": [
-    "src/routes/log/WorkoutDetail.tsx:65",
+    "src/routes/log/WorkoutDetail.tsx:68",
     "src/routes/progress/Records.tsx:31"
   ],
   "GET /v1/me/records/history": [
     "src/routes/progress/RecordHistory.tsx:38"
   ],
   "GET /v1/me/rest-days": [
-    "src/lib/queries.ts:125"
+    "src/lib/queries.ts:130"
   ],
   "GET /v1/me/review": [
     "src/routes/Review.tsx:45"
@@ -379,7 +380,7 @@
     "src/routes/plans/PlanDetail.tsx:214"
   ],
   "GET /v1/plans/active": [
-    "src/routes/Today.tsx:103"
+    "src/routes/Today.tsx:106"
   ],
   "GET /v1/plans/templates": [
     "src/routes/plans/Plans.tsx:25",
@@ -393,7 +394,7 @@
     "src/components/Reflection.tsx:14"
   ],
   "GET /v1/routines": [
-    "src/lib/queries.ts:150",
+    "src/lib/queries.ts:155",
     "src/lib/queries.ts:50"
   ],
   "GET /v1/search": [
@@ -410,11 +411,11 @@
     "src/routes/progress/Body.tsx:52"
   ],
   "GET /v1/workouts/:param": [
-    "src/lib/queries.ts:196"
+    "src/lib/queries.ts:201"
   ],
   "GET /v1/workouts/changes": [
-    "src/lib/queries.ts:168",
-    "src/lib/sync.ts:328"
+    "src/lib/queries.ts:173",
+    "src/lib/sync.ts:331"
   ],
   "GET /v1/workouts/import/:param": [
     "src/routes/settings/ActivityImport.tsx:48"
@@ -426,11 +427,11 @@
     "src/routes/settings/PasskeySection.tsx:106"
   ],
   "PATCH /v1/chains/:param": [
-    "src/routes/settings/Training.tsx:140"
+    "src/routes/settings/Training.tsx:144"
   ],
   "PATCH /v1/gear/:param": [
-    "src/routes/settings/GearSettings.tsx:47",
-    "src/routes/settings/GearSettings.tsx:58"
+    "src/routes/settings/GearSettings.tsx:50",
+    "src/routes/settings/GearSettings.tsx:63"
   ],
   "PATCH /v1/groups/:param": [
     "src/routes/social/GroupDetail.tsx:178",
@@ -533,7 +534,7 @@
     "src/lib/api.ts:122"
   ],
   "POST /v1/auth/resend-verification": [
-    "src/routes/Today.tsx:193",
+    "src/routes/Today.tsx:196",
     "src/routes/auth/VerifyEmail.tsx:74",
     "src/routes/settings/Security.tsx:250"
   ],
@@ -564,10 +565,10 @@
   ],
   "POST /v1/chains": [
     "src/routes/Welcome.tsx:101",
-    "src/routes/settings/Training.tsx:141"
+    "src/routes/settings/Training.tsx:145"
   ],
   "POST /v1/chains/:param/repair": [
-    "src/routes/Today.tsx:174",
+    "src/routes/Today.tsx:177",
     "src/routes/progress/Progress.tsx:244"
   ],
   "POST /v1/challenges": [
@@ -589,13 +590,13 @@
     "src/routes/social/EventDetail.tsx:38"
   ],
   "POST /v1/events/:param/kudos": [
-    "src/components/social.tsx:163"
+    "src/components/social.tsx:165"
   ],
   "POST /v1/exercises/custom": [
     "src/components/CustomExerciseForm.tsx:41"
   ],
   "POST /v1/gear": [
-    "src/routes/settings/GearSettings.tsx:48"
+    "src/routes/settings/GearSettings.tsx:51"
   ],
   "POST /v1/groups": [
     "src/routes/social/Groups.tsx:83"
@@ -616,7 +617,7 @@
     "src/routes/social/Groups.tsx:84"
   ],
   "POST /v1/gyms": [
-    "src/routes/settings/GymSettings.tsx:47"
+    "src/routes/settings/GymSettings.tsx:50"
   ],
   "POST /v1/habit-routines": [
     "src/components/HabitRoutines.tsx:98"
@@ -653,7 +654,7 @@
     "src/routes/settings/Data.tsx:73"
   ],
   "POST /v1/me/delete/cancel": [
-    "src/routes/Today.tsx:201"
+    "src/routes/Today.tsx:204"
   ],
   "POST /v1/me/follow-requests/:param/accept": [
     "src/routes/social/People.tsx:33"
@@ -730,19 +731,19 @@
     "src/components/RaceAndBlocks.tsx:39"
   ],
   "POST /v1/reports": [
-    "src/components/social.tsx:271"
+    "src/components/social.tsx:273"
   ],
   "POST /v1/routines": [
     "src/routes/library/RoutineEditor.tsx:51"
   ],
   "POST /v1/routines/from-template/:param": [
-    "src/routes/library/Routines.tsx:17"
+    "src/routes/library/Routines.tsx:22"
   ],
   "POST /v1/trash/:param/restore": [
     "src/lib/undo.ts:57"
   ],
   "POST /v1/workouts/batch": [
-    "src/lib/sync.ts:222"
+    "src/lib/sync.ts:225"
   ],
   "POST /v1/workouts/import": [
     "src/routes/settings/ActivityImport.tsx:43"
@@ -755,13 +756,13 @@
   ],
   "PUT /v1/exercise-notes/:param": [
     "src/routes/library/ExerciseDetail.tsx:46",
-    "src/routes/log/LiveWorkout.tsx:680"
+    "src/routes/log/LiveWorkout.tsx:708"
   ],
   "PUT /v1/exercises/custom/:param": [
     "src/components/CustomExerciseForm.tsx:40"
   ],
   "PUT /v1/gyms/:param": [
-    "src/routes/settings/GymSettings.tsx:46"
+    "src/routes/settings/GymSettings.tsx:49"
   ],
   "PUT /v1/habit-routines/:param": [
     "src/components/HabitRoutines.tsx:97"
@@ -783,7 +784,7 @@
   ],
   "PUT /v1/me/rest-days/:param": [
     "src/components/AdjustToday.tsx:42",
-    "src/routes/log/LogSheet.tsx:163"
+    "src/routes/log/LogSheet.tsx:164"
   ],
   "PUT /v1/notifications/preferences": [
     "src/routes/settings/Data.tsx:176",

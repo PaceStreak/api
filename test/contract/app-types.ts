@@ -864,6 +864,10 @@ export interface Insights {
 export interface HabitImportResult {
   habits: { name: string; days: number; first: string | null; last: string | null; merge: boolean }[];
   imported_days: number;
+  /** Days left for importing the same file again (the API writes at most 5,000 at a time). Older APIs omit it. */
+  remaining_days?: number;
+  /** Days more than ten years back, which aren't imported. */
+  too_old_days?: number;
 }
 
 export interface SearchResult {

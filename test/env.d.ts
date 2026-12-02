@@ -1,5 +1,14 @@
 import type { D1Migration } from "cloudflare:test";
 
+declare module "vitest" {
+  /** Set in vitest.config.ts from FUZZ_FULL, FUZZ_SEED and FUZZ_ONLY (test/fuzz). */
+  export interface ProvidedContext {
+    fuzzFull: boolean;
+    fuzzSeed: number;
+    fuzzOnly: string;
+  }
+}
+
 declare global {
   /** Vite's eager `import.meta.glob`, used by the EXPLAIN lint to find every module's repo.ts. */
   interface ImportMeta {

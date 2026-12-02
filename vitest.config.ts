@@ -87,6 +87,13 @@ export default defineConfig(async () => {
       setupFiles: ["./test/setup.ts"],
       // Route tests sign people up (PBKDF2) and run in parallel workerd isolates; 5 s flakes under full load.
       testTimeout: 20_000,
+      // The API fuzzer (test/fuzz): `FUZZ_FULL=1` sends every hostile value instead of a seeded sample,
+      // `FUZZ_SEED` picks another sample, `FUZZ_ONLY` narrows it to operations whose key contains the text.
+      provide: {
+        fuzzFull: process.env.FUZZ_FULL === "1",
+        fuzzSeed: Number(process.env.FUZZ_SEED ?? "20261201"),
+        fuzzOnly: process.env.FUZZ_ONLY ?? "",
+      },
     },
   };
 });

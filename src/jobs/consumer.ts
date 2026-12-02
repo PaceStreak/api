@@ -198,9 +198,18 @@ export async function handleQueue(
       message.retry({ delaySeconds: retryDelaySeconds(message.attempts) });
       continue;
     }
+    const started = Date.now();
     try {
       await run(ctx, { id: message.id, attempts: message.attempts });
       message.ack();
+      // The request log's counterpart: max_batch_size is 1, so these are this message's own D1 numbers, the ones
+      // the 50-a-invocation cap applies to (Workers Logs and `wrangler tail` showed nothing per message before).
+      log.info("job", {
+        type: body.type,
+        ms: Date.now() - started,
+        d1_round_trips: ctx.stats.roundTrips,
+        d1_statements: ctx.stats.statements,
+      });
     } catch (err) {
       log.error("job message failed", err, {
         type: body.type,

@@ -326,6 +326,23 @@ function plan(ctx: Ctx, authed: AuthedBatch, l: Loaded, ops: readonly Op[], seqO
       // retry after a lost response) changes nothing, so it writes nothing.
       const stale =
         row !== null && (row.clientUpdatedAt > at || (row.deletedAt !== null && row.clientUpdatedAt === at));
+      if (row !== null && !cur.foreign && stale && row.deletedAt === null) {
+        // Older than the live session's last edit, which the device may have pulled already, its cursor past it:
+        // answer with that session, as a stale put does, so the device keeps it rather than dropping it for good.
+        const snap = { row, sets: cur.sets, offset: cur.offset };
+        out.results.push({
+          id: o.id,
+          ok: true,
+          applied: false,
+          created: false,
+          workout: () =>
+            workoutOut(
+              { ...snap.row, seq: snap.offset === null ? snap.row.seq : seqOf() + snap.offset },
+              snap.sets,
+            ),
+        });
+        continue;
+      }
       if (row === null || cur.foreign || stale) {
         out.results.push({ id: o.id, ok: true, applied: false });
         continue;

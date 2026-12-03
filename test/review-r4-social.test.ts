@@ -13,7 +13,12 @@ const call = (token: string, method: string, path: string, json?: unknown) =>
 const post = (token: string, path: string, json?: unknown) => call(token, "POST", path, json);
 const today = () => new Date().toISOString().slice(0, 10);
 const importHabits = (token: string, csv: string, dry = false) =>
-  upload(token, "/v1/habits/import", { name: "habits.csv", data: csv, type: "text/csv" }, { dry_run: String(dry) });
+  upload(
+    token,
+    "/v1/habits/import",
+    { name: "habits.csv", data: csv, type: "text/csv" },
+    { dry_run: String(dry) },
+  );
 const ok = async (res: Response): Promise<Json> => {
   expect(res.status, await res.clone().text()).toBeLessThan(400);
   return jsonOf<Json>(res);
@@ -74,5 +79,23 @@ describe("a habit import", () => {
     const after = await ok(await api(`/v1/habits/${water.id}`, { token }));
     expect(after.days.map((d: Json) => d.amount)).toEqual([8, 8, 8]);
     expect(after.weeks.reduce((n: number, w: Json) => n + w.days, 0)).toBe(3);
+  });
+});
+
+describe("unarchiving a habit", () => {
+  it("is refused while 30 habits are live, as creating one is", async () => {
+    const { token } = await person();
+    const first = await ok(await post(token, "/v1/habits", { name: "Habit 0" }));
+    for (let i = 1; i < 30; i++) await ok(await post(token, "/v1/habits", { name: `Habit ${i}` }));
+    await ok(await post(token, `/v1/habits/${first.id}/archive`));
+    await ok(await post(token, "/v1/habits", { name: "Habit 30" }));
+
+    const res = await post(token, `/v1/habits/${first.id}/unarchive`);
+    expect(res.status).toBe(409);
+    expect(await jsonOf(res)).toEqual({ detail: "30 habits at once is the limit. Archive one first." });
+    const live = (await ok(await api("/v1/habits", { token }))) as Json[];
+    expect(live).toHaveLength(30);
+    // Unarchiving a habit that is already live changes nothing, so it isn't refused.
+    await ok(await post(token, `/v1/habits/${live[0]?.id}/unarchive`));
   });
 });

@@ -428,6 +428,10 @@ export async function setArchived(ctx: Ctx, authed: AuthedBatch, habitId: string
   const now = ctx.clock.now();
   return run(ctx, authed.userId, authed, false, (st) => {
     const h = own(st, habitId);
+    // Unarchiving makes a habit live again: the same limit as creating one, or archive-create-unarchive passes it.
+    const live = st.habits.filter((x) => x.archivedAt === null).length;
+    if (!archived && h.archivedAt !== null && live >= MAX_HABITS)
+      throw conflict(`${MAX_HABITS} habits at once is the limit. Archive one first.`);
     h.archivedAt = archived ? (h.archivedAt ?? now) : null;
     return {
       stmts: [repo.updateHabit(ctx.db, st.userId, h.id, { archivedAt: h.archivedAt }, now)],

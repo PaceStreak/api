@@ -3,9 +3,9 @@
  * privacy of the game's habit view, import edge cases, journal and routines.
  */
 import { SELF } from "cloudflare:test";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { habitLogs, sessions, trashItems } from "../src/db/schema/index.ts";
+import { habitLogs, rateCounters, sessions, trashItems } from "../src/db/schema/index.ts";
 import { addDays } from "../src/lib/time.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
 import * as game from "../src/modules/game/service.ts";
@@ -160,8 +160,8 @@ describe("a habit import's size", () => {
     habits: { days: number }[];
   };
 
-  it("writes the most recent days up to the cap, and importing again continues with older ones", async () => {
-    const { token } = await person();
+  it("writes the most recent days up to the cap, and importing again the next day continues with older ones", async () => {
+    const { token, userId } = await person();
     // 2 habits x 3,000 days (about 8 years): 6,000 new days, over the 5,000 cap.
     const file = csv(2, 1, 3000);
     const preview = await jsonOf<Result>(await send(token, file, true));
@@ -174,6 +174,12 @@ describe("a habit import's size", () => {
       imported_days: IMPORT_MAX_DAYS,
       remaining_days: 1000,
     });
+    // The cap is a day's too (BUCKETS.importHabitDays): the same day the rest is refused, the next it comes in.
+    expect((await send(token, file, false)).status).toBe(429);
+    await testDb()
+      .db.update(rateCounters)
+      .set({ windowStart: sql`${rateCounters.windowStart} - 86400000` })
+      .where(eq(rateCounters.key, `limit:import_habit_days:${userId}`));
     const second = await jsonOf<Result>(await send(token, file, false));
     expect(second).toMatchObject({ imported_days: 1000, remaining_days: 0 });
     const third = await jsonOf<Result>(await send(token, file, false));

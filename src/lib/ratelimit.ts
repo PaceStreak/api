@@ -7,7 +7,7 @@
  *   write batch. Every guarded write is predicated on `underLimit(...)`, so a rejected call commits only the counter
  *   (Python also counts rejected calls); the handler then turns `count > limit` into the 429.
  */
-import { type SQL, sql } from "drizzle-orm";
+import { eq, type SQL, sql } from "drizzle-orm";
 import type { MiddlewareHandler } from "hono";
 import type { Db } from "../db/client.ts";
 import { rateCounters } from "../db/schema/index.ts";
@@ -89,22 +89,36 @@ export const bucketKey = (bucket: string, subject: string) => `limit:${bucket}:$
 export const windowStart = (now: number, windowSec: number) => now - (now % (windowSec * 1000));
 
 /**
- * Statement 0 of a guarded batch: bumps the counter for the current window (resetting it when the window moved
- * on) and returns `[{ count }]`. Pass its result to `assertUnderLimit`.
+ * Statement 0 of a guarded batch: bumps the counter for the current window by `by` (resetting it when the window
+ * moved on) and returns `[{ count }]`. Pass its result to `assertUnderLimit`.
  */
-export function counterUpsert(db: Db, key: string, windowSec: number, now: number) {
+export function counterUpsert(db: Db, key: string, windowSec: number, now: number, by = 1) {
   return db
     .insert(rateCounters)
-    .values({ key, windowStart: windowStart(now, windowSec), count: 1 })
+    .values({ key, windowStart: windowStart(now, windowSec), count: by })
     .onConflictDoUpdate({
       target: rateCounters.key,
       set: {
-        count: sql`CASE WHEN ${rateCounters.windowStart} = excluded.window_start THEN ${rateCounters.count} + 1 ELSE 1 END`,
+        count: sql`CASE WHEN ${rateCounters.windowStart} = excluded.window_start THEN ${rateCounters.count} + ${by} ELSE ${by} END`,
         windowStart: sql`excluded.window_start`,
       },
     })
     .returning({ count: rateCounters.count });
 }
+
+/** A counter's row, to read how much of a bucket that counts amounts (not calls) its window has used. */
+export const counterRow = (db: Db, key: string) =>
+  db
+    .select({ count: rateCounters.count, windowStart: rateCounters.windowStart })
+    .from(rateCounters)
+    .where(eq(rateCounters.key, key));
+
+/** How much of `b` the counter `row` has used in the window containing `now`: 0 once the window moved on. */
+export const counterUsed = (
+  row: { count: number; windowStart: number } | undefined,
+  b: Bucket,
+  now: number,
+) => (row !== undefined && row.windowStart === windowStart(now, b.windowSec) ? row.count : 0);
 
 /** Predicate for every guarded write in the same batch: true while the counter is within the limit. */
 export function underLimit(key: string, limit: number): SQL {
@@ -146,6 +160,10 @@ export const BUCKETS = {
   export: { bucket: "export", limit: 20, windowSec: 3600 },
   import: { bucket: "import", limit: 5, windowSec: 3600 },
   importHabits: { bucket: "import_habits", limit: 20, windowSec: 3600 },
+  // Days habit imports write per account a day: a count of days, not of calls. Each day is about three rows
+  // written against the 100,000 a day the whole account shares on Free (src/lib/plan.ts), so importing again and
+  // again can't spend it for everyone.
+  importHabitDays: { bucket: "import_habit_days", limit: 5000, windowSec: 86400 },
   // Email codes at sign-in, per account, whether a sign-in or a resend mailed them: on top of the one-minute
   // cooldown on each pending sign-in, five an hour and ten a day. Over either, both answer the per-user 429. The
   // daily one is the sign-in's own, not `codeMailAccount`: anyone who knows an address can spend that one through

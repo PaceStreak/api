@@ -307,10 +307,27 @@ export const groupFeed = (db: Db, viewer: string, groupId: string, before: FeedC
       ORDER BY e.created_at DESC, e.id DESC LIMIT ${PAGE + 1}`,
   );
 
-/** One event as a feed item, only when the viewer may see it (Python `_visible_event` plus the item). */
+/**
+ * The group feed's rule for profile alias `a`: someone the viewer shares a group with (one not hidden), unless
+ * their account is private. Co-membership counts as a follow there, so it does wherever an event is opened.
+ */
+const groupMate = (viewer: string, a: string, year: number): SQL => {
+  const uid = col(a, "user_id");
+  return sql`(${col(a, "visibility")} <> 'private' AND ${socialOk(a, year)} AND ${notBlocked(viewer, uid)}
+    AND EXISTS (SELECT 1 FROM group_members gv JOIN group_members ga ON ga.group_id = gv.group_id
+      JOIN groups gg ON gg.id = gv.group_id AND gg.hidden_at IS NULL
+      WHERE gv.user_id = ${viewer} AND ga.user_id = ${uid}))`;
+};
+
+/**
+ * One event as a feed item, only when the viewer may see it (Python `_visible_event` plus the item): by
+ * `canSee`, or because the group feed showed it to them. Python refused the second, so a followers-only
+ * member's event in a group feed answered 404 on open, kudos and comments.
+ */
 export const visibleEvent = (db: Db, viewer: string, eventId: string, year: number) =>
   db.all<FeedRow>(
-    sql`${feedSelect(viewer)} WHERE e.id = ${eventId} AND e.hidden_at IS NULL AND ${canSee(viewer, "p", year)}`,
+    sql`${feedSelect(viewer)} WHERE e.id = ${eventId} AND e.hidden_at IS NULL
+      AND (${canSee(viewer, "p", year)} OR ${groupMate(viewer, "p", year)})`,
   );
 
 /** People who reacted, newest first, filtered by what the viewer may see; at most 50. */

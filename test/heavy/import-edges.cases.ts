@@ -362,7 +362,10 @@ export function summarise(): Record<string, unknown> {
   for (const [name, data] of Object.entries(TRAINING_CSV))
     for (const tz of ["UTC", "Europe/London", "Asia/Kolkata"])
       out[`csv ${tz} ${name}`] = attempt(() => parse("a.csv", data, tz, null));
+  // The fields recorded before the CPU rewrite; the ones added since are covered where they are used.
   for (const [name, data] of Object.entries(HABIT_FILES))
-    out[`habits ${name}`] = attempt(() => parseHabits("h.csv", data));
+    out[`habits ${name}`] = attempt(() =>
+      parseHabits("h.csv", data).map(({ name, days, binary }) => ({ name, days, binary })),
+    );
   return out;
 }

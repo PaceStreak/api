@@ -104,6 +104,8 @@ export const insertImportedHabits = (
     id: string;
     name: string;
     kind: string;
+    category: string;
+    unit: string | null;
     dailyGoal: number | null;
     weeklyTarget: number;
     startedOn: string;
@@ -111,11 +113,11 @@ export const insertImportedHabits = (
   }[],
   now: number,
 ) =>
-  sql`INSERT INTO habits (id, created_at, updated_at, user_id, name, name_fold, emoji, category, kind, daily_goal,
-      weekly_target, time_of_day, started_on, position)
-    SELECT j.value ->> 'id', ${now}, ${now}, ${userId}, j.value ->> 'name', j.value ->> 'fold', '✨', 'other',
-      j.value ->> 'kind', j.value ->> 'dailyGoal', j.value ->> 'weeklyTarget', 'anytime', j.value ->> 'startedOn',
-      j.value ->> 'position'
+  sql`INSERT INTO habits (id, created_at, updated_at, user_id, name, name_fold, emoji, category, kind, unit,
+      daily_goal, weekly_target, time_of_day, started_on, position)
+    SELECT j.value ->> 'id', ${now}, ${now}, ${userId}, j.value ->> 'name', j.value ->> 'fold', '✨',
+      j.value ->> 'category', j.value ->> 'kind', j.value ->> 'unit', j.value ->> 'dailyGoal',
+      j.value ->> 'weeklyTarget', 'anytime', j.value ->> 'startedOn', j.value ->> 'position'
     FROM json_each(${JSON.stringify(rows.map((r) => ({ ...r, fold: fold(r.name) })))}) AS j
     WHERE true`;
 
@@ -328,6 +330,8 @@ export const explain: ExplainCase[] = [
             id: H,
             name: "Read",
             kind: "check",
+            category: "other",
+            unit: null,
             dailyGoal: null,
             weeklyTarget: 3,
             startedOn: "2026-01-01",

@@ -63,7 +63,9 @@ def lit(v) -> str:
         return repr(v)
     if isinstance(v, bytes):
         return f"'\\x{v.hex()}'::bytea"
-    return "'" + str(v).replace("'", "''") + "'"
+    # Postgres text cannot hold U+0000 and psql reads its input as C strings, so one NUL anywhere (an anonymous
+    # crash report can carry one) failed every night's copy. U+FFFD keeps the spot visible.
+    return "'" + str(v).replace("\x00", "\ufffd").replace("'", "''") + "'"
 
 
 PAGE = 2000

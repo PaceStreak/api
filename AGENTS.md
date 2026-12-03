@@ -30,6 +30,7 @@ pnpm dev              # wrangler dev on :8787, local D1/R2/Queues in .wrangler/
 pnpm typecheck        # tsc (TypeScript 7) over src, test and scripts
 pnpm biome ci .       # lint + format check; `pnpm format` fixes
 pnpm vitest run       # tests run inside workerd with local D1/R2/Queues
+python3 -m unittest discover -s scripts -p 'test_*.py'   # the backup script
 pnpm check:deps       # module boundaries (DESIGN.md §2)
 pnpm check:parity     # every pytest name is ported or explicitly dropped
 pnpm build            # wrangler deploy --dry-run + 400 KiB gzip budget

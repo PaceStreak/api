@@ -363,6 +363,61 @@ function jobBatch(ctx: Ctx, userId: string): Batch {
   return { userId, read, write: writeAll } as unknown as Batch;
 }
 
+/** Closes an open job and tells its owner, in one write: the `import_done` note goes once per job. */
+function finishJob(
+  ctx: Ctx,
+  job: repo.ImportJobRow,
+  noteId: string,
+  status: "done" | "failed",
+  error: string | null,
+  result: Record<string, unknown> | null,
+): Stmt[] {
+  const now = ctx.clock.now();
+  return [
+    repo.updateFileImportJob(
+      ctx.db,
+      job.id,
+      { status, error, finishedAt: now, counts: { result } as unknown as Record<string, number> },
+      now,
+    ),
+    notify(ctx, {
+      id: noteId,
+      userId: job.userId,
+      kind: "import_done",
+      category: "backup",
+      title: status === "done" ? "Your import is done" : "Your import failed",
+      body:
+        status === "done" && result !== null
+          ? `Imported ${result.imported} of ${result.found} sessions; ${result.duplicates} were already here.`
+          : (error ?? "That file could not be imported."),
+      url: "/settings/data",
+      dedupeKey: `import:${job.id}`,
+    }),
+  ];
+}
+
+/**
+ * A `file-import` message that ran out of retries (dead-lettered): a parse or a slice that kept failing, most often
+ * a file too large for the Free plan's CPU limit, which kills the attempt before the handler can fail the job. The
+ * job is failed and its owner told, as the handler would have, so it no longer reads "queued" until housekeeping
+ * deletes it. Sessions already written stay, and get the rebuild the last slice would have asked for.
+ */
+export async function fileImportDeadLettered(ctx: Ctx, jobId: string): Promise<void> {
+  const [jobs] = await runBatch(ctx.db, [repo.fileImportJob(ctx.db, jobId)] as const);
+  const job = jobs[0];
+  if (job === undefined || (job.status !== "queued" && job.status !== "running")) return;
+  const imported = (job.state as unknown as FileJobState).counts.imported;
+  const error =
+    imported > 0
+      ? `Imported ${imported} sessions, then the rest of the file could not be imported. Upload it again to finish: sessions already here are skipped.`
+      : "That file could not be imported. Try a smaller file.";
+  const noteId = uuid7(ctx.clock.now());
+  await runBatch(ctx.db, finishJob(ctx, job, noteId, "failed", error, null));
+  dispatchNotified(ctx, [{ id: noteId }]);
+  await ctx.env.STAGING.delete(stagedImportKeys(job.objectKey));
+  if (imported > 0) await enqueueRebuild(ctx, job.userId);
+}
+
 /**
  * One `file-import` message: the parse (once; the sessions go to R2) or the next `WRITE_SESSIONS` sessions. A failed
  * parse or write the person can act on (a 4xx: unreadable file, too many custom exercises) fails the job with its
@@ -385,31 +440,8 @@ export async function fileImportSlice(ctx: Ctx, jobId: string): Promise<void> {
   const now = ctx.clock.now();
   // The note's id is fixed up front, so it can be delivered after a batch whose results are not returned here.
   const noteId = uuid7(now);
-  const finish = (
-    status: "done" | "failed",
-    error: string | null,
-    result: Record<string, unknown> | null,
-  ) => [
-    repo.updateFileImportJob(
-      ctx.db,
-      job.id,
-      { status, error, finishedAt: now, counts: { result } as unknown as Record<string, number> },
-      now,
-    ),
-    notify(ctx, {
-      id: noteId,
-      userId: job.userId,
-      kind: "import_done",
-      category: "backup",
-      title: status === "done" ? "Your import is done" : "Your import failed",
-      body:
-        status === "done" && result !== null
-          ? `Imported ${result.imported} of ${result.found} sessions; ${result.duplicates} were already here.`
-          : (error ?? "That file could not be imported."),
-      url: "/settings/data",
-      dedupeKey: `import:${job.id}`,
-    }),
-  ];
+  const finish = (status: "done" | "failed", error: string | null, result: Record<string, unknown> | null) =>
+    finishJob(ctx, job, noteId, status, error, result);
   const cleanUp = async () => {
     dispatchNotified(ctx, [{ id: noteId }]);
     await ctx.env.STAGING.delete(stagedImportKeys(job.objectKey));

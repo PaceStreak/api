@@ -8,7 +8,8 @@
  * - handler throws: retried with exponential backoff.
  *
  * The dead-letter queues (`pacestreak-jobs-dlq`, `pacestreak-jobs-staging-dlq`) come through the same entry point
- * and are routed by queue name to `handleDeadLetters`, which records each message for the hourly error alert.
+ * and are routed by queue name to `handleDeadLetters`, which records each message for the hourly error alert, then
+ * runs the type's dead-letter handler if it has one (a job its owner is waiting on is failed and they are told).
  */
 import * as z from "zod";
 import { type Ctx, createCtx, type Deferrer } from "../ctx.ts";
@@ -55,10 +56,14 @@ export type MessageHandler<T extends MessageType> = (
 export interface ConsumerRegistry {
   register<T extends MessageType>(type: T, handler: MessageHandler<T>): void;
   get<T extends MessageType>(type: T): MessageHandler<T> | undefined;
+  /** What to do once a message of `type` has run out of retries; must be idempotent (a DLQ redelivers too). */
+  registerDeadLetter<T extends MessageType>(type: T, handler: MessageHandler<T>): void;
+  getDeadLetter<T extends MessageType>(type: T): MessageHandler<T> | undefined;
 }
 
 export function createConsumerRegistry(): ConsumerRegistry {
   const handlers: { [T in MessageType]?: MessageHandler<T> } = {};
+  const dead: { [T in MessageType]?: MessageHandler<T> } = {};
   return {
     register(type, handler) {
       if (handlers[type] !== undefined) throw new Error(`consumer ${type} registered twice`);
@@ -66,17 +71,22 @@ export function createConsumerRegistry(): ConsumerRegistry {
       Object.assign(handlers, { [type]: handler });
     },
     get: (type) => handlers[type],
+    registerDeadLetter(type, handler) {
+      if (dead[type] !== undefined) throw new Error(`dead-letter handler ${type} registered twice`);
+      Object.assign(dead, { [type]: handler });
+    },
+    getDeadLetter: (type) => dead[type],
   };
 }
 
 /** The production registry: NOTIF registers `deliver`, GAME `recompute`/`rebuild-slice`, and so on. */
 export const consumers = createConsumerRegistry();
 
+/** A registry's handlers of one kind: the consumers, or the dead-letter handlers. */
+type Lookup = { get<T extends MessageType>(type: T): MessageHandler<T> | undefined };
+
 /** Binds a message to its handler; the switch lets TypeScript narrow each message to its own handler type. */
-function handlerFor(
-  r: ConsumerRegistry,
-  m: JobMessage,
-): ((ctx: Ctx, meta: MessageMeta) => Promise<void>) | null {
+function handlerFor(r: Lookup, m: JobMessage): ((ctx: Ctx, meta: MessageMeta) => Promise<void>) | null {
   const bind = <T extends MessageType>(h: MessageHandler<T> | undefined, msg: MessageOf<T>) =>
     h === undefined ? null : (ctx: Ctx, meta: MessageMeta) => h(ctx, msg, meta);
   switch (m.type) {
@@ -147,8 +157,15 @@ export function deadLetterSummary(body: unknown): string {
   }
 }
 
-/** Records every dead message in one write batch, then acks them all; a failed write retries the batch. */
-export async function handleDeadLetters(ctx: Ctx, batch: MessageBatch): Promise<void> {
+/**
+ * Records every dead message in one write batch (a failed write retries the batch), then runs each one's dead-letter
+ * handler: a message whose handler fails is retried on its own (and recorded again, as a redelivery), the rest acked.
+ */
+export async function handleDeadLetters(
+  ctx: Ctx,
+  batch: MessageBatch,
+  registry: ConsumerRegistry = consumers,
+): Promise<void> {
   const letters: DeadLetter[] = batch.messages.map((m) => ({
     msgId: m.id,
     summary: deadLetterSummary(m.body),
@@ -162,7 +179,18 @@ export async function handleDeadLetters(ctx: Ctx, batch: MessageBatch): Promise<
     return;
   }
   for (const l of letters) ctx.log.warn("dead-lettered job", { msgId: l.msgId, summary: l.summary });
-  batch.ackAll();
+  const dead = { get: registry.getDeadLetter };
+  for (const message of batch.messages) {
+    const parsed = JobMessageSchema.safeParse(message.body);
+    const run = parsed.success ? handlerFor(dead, parsed.data) : null;
+    try {
+      await run?.(ctx, { id: message.id, attempts: message.attempts });
+      message.ack();
+    } catch (err) {
+      ctx.log.error("dead-letter handler failed", err, { msgId: message.id });
+      message.retry({ delaySeconds: 60 });
+    }
+  }
 }
 
 /** `queue()` entry point. Messages are processed one at a time, in order. */
@@ -181,7 +209,7 @@ export async function handleQueue(
   }
   const ctx = createCtx(env, cfg.config, exec, `queue:${batch.queue}`);
   if (isDeadLetterQueue(batch.queue)) {
-    await handleDeadLetters(ctx, batch);
+    await handleDeadLetters(ctx, batch, registry);
     return;
   }
   for (const message of batch.messages) {

@@ -108,14 +108,13 @@ describe("queue consumer", () => {
 });
 
 describe("dead-letter consumer", () => {
-  async function consumeDlq(queue: string, bodies: unknown[], tag = "d") {
+  async function consumeDlq(queue: string, bodies: unknown[], tag = "d", reg = createConsumerRegistry()) {
     const batch = createMessageBatch(
       queue,
       bodies.map((body, i) => ({ id: `${queue}-${tag}${i}`, timestamp: Date.now(), attempts: 1, body })),
     );
     const exec = createExecutionContext();
-    // A registry with no handlers: a dead letter must never be routed to a job handler.
-    await handleQueue(batch, env, exec, createConsumerRegistry());
+    await handleQueue(batch, env, exec, reg);
     return getQueueResult(batch, exec);
   }
 
@@ -136,7 +135,7 @@ describe("dead-letter consumer", () => {
         { type: "job-slice", job: "nudges", ids: ["p1"] },
         { secret: "someone@example.com" },
       ]);
-      expect(res.ackAll).toBe(true);
+      expect(res.explicitAcks.sort()).toEqual([0, 1, 2].map((i) => `${queue}-d${i}`));
       expect(res.retryBatch.retry).toBe(false);
       expect(res.retryMessages).toEqual([]);
       const got = await rows(queue);
@@ -149,6 +148,32 @@ describe("dead-letter consumer", () => {
       expect(JSON.stringify(got)).not.toContain("example.com");
     },
   );
+
+  it("runs a type's dead-letter handler, never its job handler, and retries only a handler that fails", async () => {
+    const queue = "pacestreak-jobs-dlq";
+    const seen: string[] = [];
+    const reg = createConsumerRegistry();
+    reg.register("file-import", async () => {
+      throw new Error("a dead letter must never be routed to a job handler");
+    });
+    reg.registerDeadLetter("file-import", async (_c, m) => {
+      seen.push(m.jobId);
+      if (m.jobId === "bad") throw new Error("D1 hiccup");
+    });
+    const res = await consumeDlq(
+      queue,
+      [
+        { type: "file-import", jobId: "j1" },
+        { type: "file-import", jobId: "bad" },
+        { type: "purge", userIds: ["u1"] },
+      ],
+      "h",
+      reg,
+    );
+    expect(seen).toEqual(["j1", "bad"]);
+    expect(res.explicitAcks.sort()).toEqual([`${queue}-h0`, `${queue}-h2`]);
+    expect(res.retryMessages.map((r) => r.msgId)).toEqual([`${queue}-h1`]);
+  });
 
   it("a redelivered dead letter counts on its own row instead of adding one", async () => {
     const queue = "pacestreak-jobs-dlq";

@@ -3,12 +3,13 @@
  * parsed and written by `file-import` queue messages, each held to the Free plan's D1 budget, with the same counts
  * the inline answer has, exactly once however often a message is delivered.
  */
-import { createExecutionContext, env } from "cloudflare:test";
+import { createExecutionContext, createMessageBatch, env } from "cloudflare:test";
 import { and, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { type Ctx, createCtx } from "../src/ctx.ts";
 import { customExercises, importJobs, notifications, profiles, workouts } from "../src/db/schema/index.ts";
 import { loadConfig } from "../src/env.ts";
+import { createConsumerRegistry, handleDeadLetters } from "../src/jobs/consumer.ts";
 import { housekeeping, purgeAccounts } from "../src/jobs/tasks/maintenance.ts";
 import { d1Budget } from "../src/lib/plan.ts";
 import {
@@ -18,6 +19,7 @@ import {
   importStatus,
   WRITE_SESSIONS,
 } from "../src/modules/training/imports.ts";
+import { registerConsumers as registerTrainingConsumers } from "../src/modules/training/service.ts";
 import { authedBatch, seedUser, testDb } from "./fixtures/db.ts";
 import { person } from "./fixtures/game.ts";
 import { api, jsonOf } from "./fixtures/http.ts";
@@ -157,6 +159,80 @@ describe("queued workout file imports", () => {
     const retry = recordingQueue();
     await fileImportSlice(queuedCtx(retry), jobId);
     expect(retry.messages).toContainEqual({ type: "recompute", userId: user.userId, full: true });
+  });
+
+  describe("a message that runs out of retries", () => {
+    /** The DLQ consumer's turn, with the production routing: the job's own handler never runs again. */
+    async function deadLetter(queue: RecordingQueue, jobId: string) {
+      const reg = createConsumerRegistry();
+      registerTrainingConsumers(reg);
+      const batch = createMessageBatch("pacestreak-jobs-dlq", [
+        { id: `dead-${jobId}`, timestamp: new Date(), attempts: 1, body: { type: "file-import", jobId } },
+      ]);
+      await handleDeadLetters(queuedCtx(queue), batch, reg);
+    }
+    const notes = (userId: string) =>
+      testDb()
+        .db.select()
+        .from(notifications)
+        .where(and(eq(notifications.userId, userId), eq(notifications.kind, "import_done")));
+
+    it("fails the job and tells its owner, once, when the parse keeps dying (a file too big for the CPU limit)", async () => {
+      const { db } = testDb();
+      const user = await seedUser(db);
+      const queue = recordingQueue();
+      const ctx = queuedCtx(queue);
+      const res = (await importFile(
+        ctx,
+        authedBatch(ctx.db, user),
+        request("runs.csv", activityCsv(2 * WRITE_SESSIONS + 100)),
+      )) as Json;
+      const jobId = res.job_id as string;
+      // Every attempt at the parse is killed before the handler can fail the job; the queue dead-letters it.
+      const after = recordingQueue();
+      await deadLetter(after, jobId);
+      await deadLetter(after, jobId); // the DLQ redelivers too
+      const status = await importStatus(queuedCtx(recordingQueue()), authedBatch(db, user), jobId);
+      expect(status).toMatchObject({
+        status: "failed",
+        error: "That file could not be imported. Try a smaller file.",
+      });
+      expect(status.finished_at).not.toBeNull();
+      expect((await notes(user.userId)).map((n) => n.title)).toEqual(["Your import failed"]);
+      const [job] = await db.select().from(importJobs).where(eq(importJobs.id, jobId));
+      expect(await env.STAGING.head(job?.objectKey ?? "")).toBeNull();
+      // Nothing was written, so nothing to rebuild.
+      expect(after.messages.filter((m) => m.type === "recompute")).toEqual([]);
+    }, 120_000);
+
+    it("keeps the slices already written, rebuilds for them and says how far it got", async () => {
+      const { db } = testDb();
+      const user = await seedUser(db);
+      const queue = recordingQueue();
+      const ctx = queuedCtx(queue);
+      const res = (await importFile(
+        ctx,
+        authedBatch(ctx.db, user),
+        request("runs.csv", activityCsv(2 * WRITE_SESSIONS + 100)),
+      )) as Json;
+      const jobId = res.job_id as string;
+      // The parse and the first slice, then the second slice keeps failing.
+      for (let i = 0; i < 2; i++) await fileImportSlice(queuedCtx(queue), jobId);
+      const after = recordingQueue();
+      await deadLetter(after, jobId);
+      const status = await importStatus(queuedCtx(recordingQueue()), authedBatch(db, user), jobId);
+      expect(status.status).toBe("failed");
+      expect(status.error).toContain(`Imported ${WRITE_SESSIONS} sessions`);
+      expect((await notes(user.userId)).map((n) => n.title)).toEqual(["Your import failed"]);
+      const rows = await db
+        .select({ id: workouts.id })
+        .from(workouts)
+        .where(eq(workouts.userId, user.userId));
+      expect(rows).toHaveLength(WRITE_SESSIONS);
+      expect(after.messages).toContainEqual({ type: "recompute", userId: user.userId, full: true });
+      const [job] = await db.select().from(importJobs).where(eq(importJobs.id, jobId));
+      expect(await env.STAGING.head(`${job?.objectKey ?? ""}.parsed`)).toBeNull();
+    }, 120_000);
   });
 
   it("an inline import retried after its rebuild could not be queued queues it on the retry", async () => {

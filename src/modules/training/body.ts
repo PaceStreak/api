@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import type { Ctx } from "../../ctx.ts";
 import type { AuthedBatch, Stmt } from "../../db/batch.ts";
 import { bodyMetrics, bodyPhotos, weighIns } from "../../db/schema/index.ts";
-import { conflict, HttpError, notFound } from "../../lib/errors.ts";
+import { conflict, HttpError, notFound, withCode } from "../../lib/errors.ts";
 import { pyRound } from "../../lib/format.ts";
 import { deleteMany, isPhotoType, storeChecked } from "../../lib/r2.ts";
 import { BUCKETS, perUser } from "../../lib/ratelimit.ts";
@@ -205,6 +205,11 @@ export async function deleteWeighIn(ctx: Ctx, authed: AuthedBatch, id: string) {
 export const MAX_PHOTOS = 500;
 export const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
 export const BACKUP_OFF = "Photo backup is off for this account. Turn it on to upload photos.";
+/**
+ * The 409 that means the account's backup is off, marked `backup_off`: the app turns its mirror of the setting off on
+ * it, so the other 409s here (the photo cap, someone else's id) must not read the same.
+ */
+const backupOff = () => withCode(409, BACKUP_OFF, "backup_off");
 
 type PhotoRow = typeof bodyPhotos.$inferSelect;
 export const photoOut = (p: PhotoRow) => ({ id: p.id, date: p.takenOn, pose: p.pose, size: p.size });
@@ -278,7 +283,7 @@ export async function uploadPhoto(
     repo.countPhotos(ctx.db, authed.userId),
   );
   limit.check(counter);
-  if (!prof[0]?.photoBackup) throw conflict(BACKUP_OFF);
+  if (!prof[0]?.photoBackup) throw backupOff();
   const existing = rows[0];
   const contentType = mediaType(upload.contentType);
   check(ctx, authed, prof, existing, body, contentType);
@@ -307,7 +312,7 @@ export async function uploadPhoto(
   );
   if (dropped.length > 0) {
     await ctx.env.PHOTOS.delete(key);
-    throw conflict(BACKUP_OFF);
+    throw backupOff();
   }
   const row = saved[0];
   if (row === undefined) throw conflict("Pick another id");

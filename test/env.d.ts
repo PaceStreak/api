@@ -12,7 +12,7 @@ declare module "vitest" {
 declare global {
   /** Vite's eager `import.meta.glob`, used by the EXPLAIN lint to find every module's repo.ts. */
   interface ImportMeta {
-    glob<T>(pattern: string, options: { eager: true }): Record<string, T>;
+    glob<T>(pattern: string, options: { eager: true; query?: string; import?: string }): Record<string, T>;
   }
 
   namespace Cloudflare {

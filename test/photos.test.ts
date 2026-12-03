@@ -5,9 +5,9 @@
 import { env, SELF } from "cloudflare:test";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { profiles } from "../src/db/schema/index.ts";
+import { bodyPhotos, profiles } from "../src/db/schema/index.ts";
 import { purgeAccounts } from "../src/jobs/tasks/maintenance.ts";
-import { MAX_PHOTO_BYTES, objectKey } from "../src/modules/training/body.ts";
+import { MAX_PHOTO_BYTES, MAX_PHOTOS, objectKey } from "../src/modules/training/body.ts";
 import { testDb } from "./fixtures/db.ts";
 import { person } from "./fixtures/game.ts";
 import { api, BASE, jsonOf, randomIp } from "./fixtures/http.ts";
@@ -164,9 +164,37 @@ describe("photo_backup, the account setting", () => {
     expect(res.status).toBe(409);
     expect(await jsonOf(res)).toEqual({
       detail: "Photo backup is off for this account. Turn it on to upload photos.",
+      code: "backup_off",
     });
     expect(await env.PHOTOS.head(objectKey(me.userId, pid))).toBeNull();
     expect(await get(me.token, "/v1/body-photos")).toEqual([]);
+  });
+
+  it("only the backup-off refusal says backup_off: the 500-photo cap is a 409 without it", async () => {
+    // The app turns its mirror of the setting off on backup_off, so a full account must not look switched off.
+    const me = await backedUp();
+    const now = Date.now();
+    const rows = Array.from({ length: MAX_PHOTOS }, () => {
+      const pid = id();
+      return {
+        id: pid,
+        userId: me.userId,
+        takenOn: "2026-01-01",
+        pose: "front" as const,
+        contentType: "image/jpeg",
+        objectKey: objectKey(me.userId, pid),
+        size: 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+    });
+    const { db } = testDb();
+    for (let i = 0; i < rows.length; i += 10) await db.insert(bodyPhotos).values(rows.slice(i, i + 10));
+    const res = await putPhoto(me.token, id(), JPEG);
+    expect(res.status).toBe(409);
+    expect(await jsonOf(res)).toEqual({
+      detail: `You have ${MAX_PHOTOS} photos backed up. Delete some old ones first.`,
+    });
   });
 
   it("turning it on lets uploads in; every device reads the same setting", async () => {

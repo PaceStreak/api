@@ -25,6 +25,7 @@ import {
   isConstraintError,
   notFound,
   unauthorized,
+  withCode,
 } from "../../lib/errors.ts";
 import { uuid7 } from "../../lib/uuid7.ts";
 import * as repo from "./repo.ts";
@@ -32,6 +33,12 @@ import { describeAgent, internal, type Meta, type TokenPair } from "./service.ts
 
 const EXPIRED = "This passkey request expired. Try again.";
 const DIDNT_WORK = "That passkey didn't work. Try again or use your password.";
+/**
+ * The 401 for a credential id no passkey row has (never registered, or removed): the app then tells the browser to
+ * forget it. Every other refusal (a failed check, an inactive account) leaves it out, since that passkey is still on
+ * the account. Ids are random and per authenticator, so saying this tells a caller nothing about any account.
+ */
+const UNKNOWN_CREDENTIAL = "unknown_credential";
 
 type PasskeyRow = typeof passkeys.$inferSelect;
 
@@ -263,7 +270,7 @@ export async function signIn(
   const fail = async () => {
     await drop();
     await internal.recordFailure(ctx, "passkey", meta, p === undefined ? {} : { userId: p.userId });
-    return unauthorized(DIDNT_WORK);
+    return p === undefined ? withCode(401, DIDNT_WORK, UNKNOWN_CREDENTIAL) : unauthorized(DIDNT_WORK);
   };
   if (p === undefined) throw await fail();
   let auth: Awaited<ReturnType<typeof verifyAuthenticationResponse>>["authenticationInfo"] | undefined;

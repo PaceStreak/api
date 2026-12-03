@@ -777,7 +777,7 @@ function plan(ctx: Ctx, l: Loaded, opts: RecomputeOptions, prefix: readonly Stmt
         category: crossesMilestoneLevel(prev?.level ?? 1, leveled) ? "milestones" : "achievements",
         title: `Level ${leveled} - ${snap.level.title}`,
         body: "Consistency, compounding.",
-        url: "/profile",
+        url: "/progress/xp",
         dedupeKey: `level:${leveled}`,
       });
     }

@@ -3,13 +3,17 @@
  * before its fix.
  */
 import { describe, expect, it } from "vitest";
+import { addDays } from "../src/lib/time.ts";
 import { api, jsonOf } from "./fixtures/http.ts";
 import { person } from "./fixtures/profile.ts";
-import { get, type Json, logSession } from "./fixtures/training.ts";
+import { get, type Json, logSession, upload } from "./fixtures/training.ts";
 
 const call = (token: string, method: string, path: string, json?: unknown) =>
   api(path, { token, method, ...(json === undefined ? {} : { json }) });
 const post = (token: string, path: string, json?: unknown) => call(token, "POST", path, json);
+const today = () => new Date().toISOString().slice(0, 10);
+const importHabits = (token: string, csv: string, dry = false) =>
+  upload(token, "/v1/habits/import", { name: "habits.csv", data: csv, type: "text/csv" }, { dry_run: String(dry) });
 const ok = async (res: Response): Promise<Json> => {
   expect(res.status, await res.clone().text()).toBeLessThan(400);
   return jsonOf<Json>(res);
@@ -39,5 +43,36 @@ describe("a group feed item", () => {
     // Nor can a group-mate b has blocked.
     expect((await post(b.token, `/v1/people/${a.handle}/block`)).status).toBeLessThan(300);
     expect((await api(path, { token: a.token })).status).toBe(404);
+  });
+});
+
+describe("a habit import", () => {
+  // Loop's Checkmarks.csv: 2 is a day the habit was done.
+  const loop = (name: string, days: number) =>
+    `Date,${name}\n${Array.from({ length: days }, (_, i) => `${addDays(today(), -i - 1)},2`).join("\n")}\n`;
+
+  it("never merges days marked done into a quit habit of the same name, where they would read as slips", async () => {
+    const { token } = await person();
+    const quit = await ok(await post(token, "/v1/habits", { name: "No alcohol", kind: "quit" }));
+    const preview = await ok(await importHabits(token, loop("No alcohol", 5), true));
+    expect(preview.habits).toMatchObject([{ name: "No alcohol", days: 5, merge: false }]);
+    expect((await ok(await importHabits(token, loop("No alcohol", 5)))).imported_days).toBe(5);
+
+    const after = await ok(await api(`/v1/habits/${quit.id}`, { token }));
+    expect([after.last_slip, after.started_on]).toEqual([null, quit.started_on]);
+    const list = (await ok(await api("/v1/habits", { token }))) as Json[];
+    const added = list.find((h) => h.id !== quit.id && h.name === "No alcohol");
+    expect(added).toMatchObject({ kind: "check", total: 5 });
+  });
+
+  it("counts a day marked done as done on a count habit with a daily goal", async () => {
+    const { token } = await person();
+    const water = await ok(
+      await post(token, "/v1/habits", { name: "Water", kind: "count", daily_goal: 8, weekly_target: 7 }),
+    );
+    expect((await ok(await importHabits(token, loop("Water", 3)))).imported_days).toBe(3);
+    const after = await ok(await api(`/v1/habits/${water.id}`, { token }));
+    expect(after.days.map((d: Json) => d.amount)).toEqual([8, 8, 8]);
+    expect(after.weeks.reduce((n: number, w: Json) => n + w.days, 0)).toBe(3);
   });
 });

@@ -735,7 +735,9 @@ export const IMPORT_MAX_YEARS = 10;
 
 function importPlan(st: State, parsed: readonly ImportedHabit[]) {
   const live = st.habits.filter((h) => h.archivedAt === null);
-  const byName = new Map(live.map((h) => [casefold(h.name), h]));
+  // A file's days are days done; on a quit habit every logged day is a slip, so a column never merges into one
+  // and becomes a habit of its own instead.
+  const byName = new Map(live.filter((h) => h.kind !== "quit").map((h) => [casefold(h.name), h]));
   // Two columns whose names differ only in case are one habit: the second merges into the first.
   const fresh = new Set(parsed.map((p) => casefold(p.name)).filter((k) => !byName.has(k)));
   if (live.length + fresh.size > MAX_HABITS)
@@ -867,9 +869,12 @@ export async function importHabits(
         h.startedOn = first;
         starts.push({ id: h.id, day: first });
       }
-      for (const [day, amount] of days) {
+      // A column that only marks days done fills the day's goal of a count or duration habit it merges into.
+      const goal = p.binary && h.kind !== "check" ? (h.dailyGoal ?? 1) : 0;
+      for (const [day, done] of days) {
         if (known.has(`${h.id}|${day}`)) continue;
         known.add(`${h.id}|${day}`);
+        const amount = Math.max(done, goal);
         const row = { id: uuid7(now), habitId: h.id, day, amount, note: null };
         st.logs.push(row);
         fresh.push([row.id, h.id, day, amount]);

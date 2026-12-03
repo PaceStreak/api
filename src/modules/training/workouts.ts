@@ -273,10 +273,13 @@ async function load(ctx: Ctx, authed: AuthedBatch, ops: readonly Op[]): Promise<
   return out;
 }
 
-function putError(ctx: Ctx, l: Loaded, body: WorkoutInput): HttpError | null {
+function putError(ctx: Ctx, l: Loaded, body: WorkoutInput, before: WorkoutRow | null): HttpError | null {
   const now = ctx.clock.now();
   if (body.started_at > now + FUTURE_TOLERANCE_MS) return new HttpError(422, "Session starts in the future");
-  if (body.started_at < now - MAX_BACKDATE_DAYS * DAY_MS)
+  // The limit is on logging a session that far back, not on editing one: a session already here (deleted
+  // included, for Undo) keeps its start whatever its age. Giving it a new start past the limit is logging it there.
+  const logsBack = before === null || body.started_at !== before.startedAt;
+  if (logsBack && body.started_at < now - MAX_BACKDATE_DAYS * DAY_MS)
     return new HttpError(422, `Sessions older than ${MAX_BACKDATE_DAYS} days go through import`);
   const unknown = [...new Set(body.sets.map((s) => s.exercise_id))]
     .filter((e) => !EXERCISE_BY_ID.has(e) && !l.customs.has(e))
@@ -329,6 +332,23 @@ function plan(ctx: Ctx, authed: AuthedBatch, l: Loaded, ops: readonly Op[], seqO
       // retry after a lost response) changes nothing, so it writes nothing.
       const stale =
         row !== null && (row.clientUpdatedAt > at || (row.deletedAt !== null && row.clientUpdatedAt === at));
+      if (row !== null && !cur.foreign && stale && row.deletedAt === null) {
+        // Older than the live session's last edit, which the device may have pulled already, its cursor past it:
+        // answer with that session, as a stale put does, so the device keeps it rather than dropping it for good.
+        const snap = { row, sets: cur.sets, offset: cur.offset };
+        out.results.push({
+          id: o.id,
+          ok: true,
+          applied: false,
+          created: false,
+          workout: () =>
+            workoutOut(
+              { ...snap.row, seq: snap.offset === null ? snap.row.seq : seqOf() + snap.offset },
+              snap.sets,
+            ),
+        });
+        continue;
+      }
       if (row === null || cur.foreign || stale) {
         if (!cur.foreign && row !== null && row.deletedAt !== null && row.clientUpdatedAt === at)
           cur.repeated = true;
@@ -347,7 +367,7 @@ function plan(ctx: Ctx, authed: AuthedBatch, l: Loaded, ops: readonly Op[], seqO
       out.results.push({ id: o.id, ok: false, status: 422, detail: "put needs a workout" });
       continue;
     }
-    const err = putError(ctx, l, body) ?? (cur.foreign ? notFound("Not found") : null);
+    const err = putError(ctx, l, body, cur.row) ?? (cur.foreign ? notFound("Not found") : null);
     if (err !== null) {
       out.results.push({
         id: o.id,

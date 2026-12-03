@@ -40,6 +40,26 @@ describe("the workouts change feed", () => {
     expect(after.workouts[0].deleted_at).toBe(before.workouts[0].deleted_at);
   });
 
+  it("a delete older than the session's last edit answers with the live session, for the device to keep", async () => {
+    // Device A deletes, device B edits later, and A's delete arrives last. A had already pulled B's edit and moved
+    // its cursor past it: without the live session in the answer, A dropped it and never fetched it again.
+    const me = await person();
+    const id = uuid();
+    await put(me.token, id, workout({ title: "edited on B", client_updated_at: at(-1000) }));
+    const res: Json = await jsonOf(
+      await api("/v1/workouts/batch", {
+        json: { ops: [{ op: "delete", id, client_updated_at: at(-5000) }] },
+        token: me.token,
+      }),
+    );
+    expect(res.results[0]).toMatchObject({ id, ok: true, applied: false });
+    expect(res.results[0].workout).toMatchObject({ id, title: "edited on B", deleted_at: null });
+    const feed: Json = await get(me.token, "/v1/workouts/changes?since=0");
+    expect(res.results[0].workout.seq).toBe(feed.workouts[0].seq);
+    // Still live.
+    expect((await get(me.token, "/v1/workouts")).length).toBe(1);
+  });
+
   it("a later delete of a deleted session keeps when it was deleted, and still beats an older edit", async () => {
     const me = await person();
     const id = uuid();

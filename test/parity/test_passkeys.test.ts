@@ -115,13 +115,51 @@ describe("test_passkeys", () => {
     expect(res.status).toBe(401);
   });
 
-  it("unknown_credential_is_refused", async () => {
+  it("changed: test_unknown_credential_is_refused, and says so with code unknown_credential", async () => {
     const d = device();
     // Register locally only, so it has a key but the server has never seen it.
     await d.register({ challenge: "AAAA", user: { id: "AAAA" } });
     const res = await signIn(d);
     expect(res.status).toBe(401);
-    expect(await res.json()).toEqual({ detail: "That passkey didn't work. Try again or use your password." });
+    expect(await res.json()).toEqual({
+      detail: "That passkey didn't work. Try again or use your password.",
+      code: "unknown_credential",
+    });
+  });
+
+  it("only a passkey the server does not hold is called unknown", async () => {
+    // The app tells the browser to forget a passkey marked unknown_credential, so a refusal of a passkey the
+    // account still holds (a failed check, a deactivated account) must not carry it.
+    const DIDNT_WORK = { detail: "That passkey didn't work. Try again or use your password." };
+    const { client, token, userId } = await signup();
+    const d = device();
+    const created = await enrol(client, token, d);
+
+    Object.defineProperty(d, "origin", { value: "https://pacestreak.example", configurable: true });
+    const wrongOrigin = await signIn(d);
+    expect(wrongOrigin.status).toBe(401);
+    expect(await wrongOrigin.json()).toEqual(DIDNT_WORK);
+    Object.defineProperty(d, "origin", { value: "http://localhost:5173" });
+
+    await env.DB.prepare("UPDATE users SET is_active = 0 WHERE id = ?").bind(userId).run();
+    const inactive = await signIn(d);
+    expect(inactive.status).toBe(401);
+    expect(await inactive.json()).toEqual(DIDNT_WORK);
+    await env.DB.prepare("UPDATE users SET is_active = 1 WHERE id = ?").bind(userId).run();
+    expect((await signIn(d)).status).toBe(200);
+
+    const fresh = await jsonOf<{ access_token: string }>(await signIn(d));
+    expect(
+      (
+        await client.call(`/v1/auth/passkeys/${created.id}/remove`, {
+          json: { password: PASSWORD },
+          token: fresh.access_token,
+        })
+      ).status,
+    ).toBe(204);
+    const removed = await signIn(d);
+    expect(removed.status).toBe(401);
+    expect(await removed.json()).toEqual({ ...DIDNT_WORK, code: "unknown_credential" });
   });
 
   it("a_passkey_satisfies_two_factor", async () => {

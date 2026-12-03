@@ -34,6 +34,13 @@ export class HttpError extends Error {
   }
 }
 
+/**
+ * `{"detail": detail, "code": code}`: for the few errors a client must tell apart from others with the same status
+ * and must not match on the wording (openapi.json lists the codes on `Error`).
+ */
+export const withCode = (status: ContentfulStatusCode, detail: string, code: string) =>
+  new HttpError(status, detail, {}, { detail, code });
+
 export const badRequest = (detail: string) => new HttpError(400, detail);
 export const unauthorized = (detail: string) => new HttpError(401, detail);
 export const forbidden = (detail: string) => new HttpError(403, detail);

@@ -114,9 +114,11 @@ def from_api(db: sqlite3.Connection) -> None:
         while True:
             after = "" if last is None else f"WHERE rowid > {int(last)} "
             rows = d1(f"SELECT rowid AS {KEY}, {sel} FROM {q(t['name'])} {after}ORDER BY rowid LIMIT {PAGE}")
+            # JSON has no bytes, so the API answers a BLOB (passkeys.public_key) as an array of byte values, which
+            # sqlite3 cannot bind. Back to bytes, which lit() writes as bytea.
             db.executemany(
                 f"INSERT INTO {q(t['name'])} ({sel}) VALUES ({', '.join('?' for _ in cols)})",
-                [[r[c] for c in cols] for r in rows],
+                [[bytes(r[c]) if isinstance(r[c], list) else r[c] for c in cols] for r in rows],
             )
             if len(rows) < PAGE:
                 break

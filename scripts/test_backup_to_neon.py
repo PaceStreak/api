@@ -26,6 +26,7 @@ ENV = {"CLOUDFLARE_ACCOUNT_ID": "acct", "D1_DATABASE_ID": "db", "CLOUDFLARE_API_
 
 SCHEMA = """
 CREATE TABLE client_error_groups (id text PRIMARY KEY NOT NULL, message text NOT NULL, count integer NOT NULL);
+CREATE TABLE passkeys (id text PRIMARY KEY NOT NULL, public_key blob NOT NULL);
 CREATE TABLE backup_runs (name text PRIMARY KEY NOT NULL, finished_at integer, table_count integer,
     row_count integer);
 """
@@ -88,6 +89,17 @@ class NulInText(unittest.TestCase):
         self.assertIn("'x\ufffdy''z'", script)
 
 
+class BlobColumns(unittest.TestCase):
+    """D1's query API answers a BLOB (passkeys.public_key) as an array of byte values, which sqlite3 cannot bind:
+    the first registered passkey used to fail every night's copy before anything reached Postgres."""
+
+    def test_a_passkey_public_key_is_copied_as_bytea(self):
+        d1 = FakeD1()
+        d1.db.execute("INSERT INTO passkeys VALUES ('p1', ?)", [b"\x01\x02\xff"])
+        script = run_backup(d1)
+        self.assertIn("('p1', '\\x0102ff'::bytea)", script)
+
+
 @unittest.skipUnless(os.environ.get("BACKUP_TEST_DATABASE_URL"), "BACKUP_TEST_DATABASE_URL not set")
 class AgainstPostgres(unittest.TestCase):
     """The same copies loaded by the real psql into a throwaway database."""
@@ -104,6 +116,12 @@ class AgainstPostgres(unittest.TestCase):
         d1.db.execute("INSERT INTO client_error_groups VALUES ('g1', ?, 1)", ["x\x00y"])
         run_backup(d1, self.url)
         self.assertEqual(self.query("SELECT message FROM d1_backup.client_error_groups"), "x\ufffdy")
+
+    def test_a_passkey_public_key_loads_as_bytea(self):
+        d1 = FakeD1()
+        d1.db.execute("INSERT INTO passkeys VALUES ('p1', ?)", [b"\x01\x02\xff"])
+        run_backup(d1, self.url)
+        self.assertEqual(self.query("SELECT encode(public_key, 'hex') FROM d1_backup.passkeys"), "0102ff")
 
 
 if __name__ == "__main__":

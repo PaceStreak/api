@@ -7,10 +7,11 @@ import { describe, expect, it } from "vitest";
 import { EXERCISES } from "../src/catalog/exercises.ts";
 import type { Ctx } from "../src/ctx.ts";
 import { isCondAbort } from "../src/db/batch.ts";
-import { sessions, workouts } from "../src/db/schema/index.ts";
+import { routines, sessions, workouts } from "../src/db/schema/index.ts";
 import { d1Budget } from "../src/lib/plan.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
 import * as game from "../src/modules/game/service.ts";
+import { MAX_ROUTINES } from "../src/modules/training/exercises.ts";
 import { hrSummary } from "../src/modules/training/importers.ts";
 import { pyIsoUtc, uuid5 } from "../src/modules/training/imports.ts";
 import { matchExercise } from "../src/modules/training/lifting.ts";
@@ -210,17 +211,82 @@ describe("plans on the Free plan's statement budget", () => {
         day: k % 7,
         discipline: "strength",
         title: `Session ${w}-${k}`,
-        routine: { name: `Routine ${w}-${k}`, items: [{ exercise_id: "back-squat", sets: 3, reps: 5 }] },
+        routine: {
+          name: `Routine ${(w * MAX_PER_WEEK + k) % MAX_ROUTINES}`,
+          items: [{ exercise_id: "back-squat", sets: 3, reps: 5 }],
+        },
       })),
     );
-    // `api()` fails a request over the Free plan's 45 statements: the 364 new routines are one insert.
+    // `api()` fails a request over the Free plan's 45 statements: the 100 new routines are one insert.
     const res = await api("/v1/plans/import", {
       token: me.token,
       json: { format: "pacestreak-plan", version: 1, name: "Everything", weeks },
     });
     expect(res.status, await res.clone().text()).toBeLessThan(300);
     const routines = await api("/v1/routines", { token: me.token });
-    expect(((await routines.json()) as unknown[]).length).toBe(MAX_WEEKS * MAX_PER_WEEK);
+    expect(((await routines.json()) as unknown[]).length).toBe(MAX_ROUTINES);
+  });
+});
+
+describe("the routine limit", () => {
+  async function full() {
+    const me = await person();
+    const now = Date.now();
+    const rows = Array.from({ length: MAX_ROUTINES - 1 }, (_, i) => ({
+      id: uuid7(now + i),
+      userId: me.userId,
+      name: `Mine ${i}`,
+      nameFold: `mine ${i}`,
+      createdAt: now,
+      updatedAt: now,
+    }));
+    // D1 binds at most 100 values a statement.
+    for (let i = 0; i < rows.length; i += 10)
+      await testDb()
+        .db.insert(routines)
+        .values(rows.slice(i, i + 10));
+    return me;
+  }
+  const count = async (userId: string) =>
+    (await testDb().db.select().from(routines).where(eq(routines.userId, userId))).length;
+  const shared = (names: string[]) => ({
+    format: "pacestreak-plan",
+    version: 1,
+    name: "Shared",
+    weeks: [
+      names.map((name, day) => ({
+        day,
+        discipline: "strength",
+        title: name,
+        routine: { name, items: [{ exercise_id: "back-squat", sets: 3, reps: 5 }] },
+      })),
+    ],
+  });
+
+  it("holds for a routine made from a template", async () => {
+    const me = await full();
+    const post = () => api("/v1/routines/from-template/tpl-upper", { method: "POST", token: me.token });
+    expect((await post()).status).toBe(201);
+    const over = await post();
+    expect(over.status, await over.clone().text()).toBe(409);
+    expect(await over.json()).toEqual({ detail: "Routine limit reached" });
+    expect(await count(me.userId)).toBe(MAX_ROUTINES);
+  });
+
+  it("holds for the routines a plan import or a plan template makes, and still lets them reuse one", async () => {
+    const me = await full();
+    const imp = (names: string[]) => api("/v1/plans/import", { json: shared(names), token: me.token });
+    const over = await imp(["New A", "New B"]);
+    expect(over.status, await over.clone().text()).toBe(409);
+    expect(await over.json()).toEqual({ detail: "Routine limit reached" });
+    expect(await count(me.userId)).toBe(MAX_ROUTINES - 1);
+    // A routine the account already has is reused, not made again: no limit applies.
+    expect((await imp(["mine 3", "New A"])).status).toBe(201);
+    expect(await count(me.userId)).toBe(MAX_ROUTINES);
+    expect((await imp(["Mine 4", "new a"])).status).toBe(201);
+    const tpl = await api("/v1/plans", { json: { template_id: "plan-two-a-week" }, token: me.token });
+    expect(tpl.status, await tpl.clone().text()).toBe(409);
+    expect(await count(me.userId)).toBe(MAX_ROUTINES);
   });
 });
 

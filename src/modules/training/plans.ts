@@ -7,12 +7,13 @@ import { and, eq } from "drizzle-orm";
 import { DISCIPLINE_IDS, EXERCISE_BY_ID, ROUTINE_TEMPLATE_BY_ID } from "../../catalog/exercises.ts";
 import { type CatalogPlanTemplate, PLAN_TEMPLATE_BY_ID } from "../../catalog/plan-templates.ts";
 import type { Ctx } from "../../ctx.ts";
-import type { AuthedBatch, Stmt } from "../../db/batch.ts";
+import { type AuthedBatch, isCondAbort, type Stmt } from "../../db/batch.ts";
 import { type PlanSession, type routines, trainingPlans } from "../../db/schema/index.ts";
 import { conflict, HttpError, notFound } from "../../lib/errors.ts";
 import { fold } from "../../lib/fold.ts";
 import { addDays, daysBetween, localDate, toWire, weekStart } from "../../lib/time.ts";
 import { uuid7 } from "../../lib/uuid7.ts";
+import { MAX_ROUTINES, ROUTINE_LIMIT, routineRoom } from "./exercises.ts";
 import { buildRacePlan, RacePlanError } from "./race.ts";
 import * as repo from "./repo.ts";
 import {
@@ -202,8 +203,17 @@ class Routines {
     private readonly existing: readonly NameRow[],
   ) {}
 
+  /**
+   * The new routines' insert, behind the same MAX_ROUTINES guard as POST /v1/routines. `existing` is every routine
+   * the user has, so a plan that would pass the limit is refused here; the guard catches a race (`isCondAbort`).
+   */
   get stmts(): Stmt[] {
-    return repo.jsonInsert("routines", ROUTINE_COLUMNS, this.rows).map((q) => this.ctx.db.run(q));
+    if (this.rows.length === 0) return [];
+    if (this.existing.length + this.rows.length > MAX_ROUTINES) throw conflict(ROUTINE_LIMIT);
+    return [
+      routineRoom(this.ctx.db, this.userId, this.rows.length),
+      ...repo.jsonInsert("routines", ROUTINE_COLUMNS, this.rows).map((q) => this.ctx.db.run(q)),
+    ];
   }
 
   id(
@@ -437,11 +447,18 @@ async function viewAfter(
   const all = [...stmts, ...reads];
   let rows: { d: string; discipline: string }[] = [];
   if (all.length > 0) {
-    const res = (
-      stmts.length > 0
-        ? await authed.write(...(all as [Stmt, ...Stmt[]]))
-        : (await authed.read(...all)).slice(1)
-    ) as unknown[];
+    let res: unknown[];
+    try {
+      res = (
+        stmts.length > 0
+          ? await authed.write(...(all as [Stmt, ...Stmt[]]))
+          : (await authed.read(...all)).slice(1)
+      ) as unknown[];
+    } catch (err) {
+      // The only guard a plan write carries is the routine limit's (`Routines.stmts`).
+      if (isCondAbort(err)) throw conflict(ROUTINE_LIMIT);
+      throw err;
+    }
     if (range !== null) rows = res[res.length - 1] as typeof rows;
   }
   return planView(plan, today, wso, rows);

@@ -7,16 +7,26 @@ import { createExecutionContext, createMessageBatch, env } from "cloudflare:test
 import { and, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { type Ctx, createCtx } from "../src/ctx.ts";
-import { customExercises, importJobs, notifications, profiles, workouts } from "../src/db/schema/index.ts";
+import {
+  customExercises,
+  importJobs,
+  notifications,
+  profiles,
+  workoutSets,
+  workouts,
+} from "../src/db/schema/index.ts";
 import { loadConfig } from "../src/env.ts";
 import { createConsumerRegistry, handleDeadLetters } from "../src/jobs/consumer.ts";
 import { housekeeping, purgeAccounts } from "../src/jobs/tasks/maintenance.ts";
 import { d1Budget } from "../src/lib/plan.ts";
 import {
   fileImportSlice,
+  IMPORT_MAX_ROWS,
   INLINE_FILE_BYTES,
   importFile,
   importStatus,
+  ROWS_PER_SESSION,
+  ROWS_PER_SET,
   WRITE_SESSIONS,
 } from "../src/modules/training/imports.ts";
 import { registerConsumers as registerTrainingConsumers } from "../src/modules/training/service.ts";
@@ -74,16 +84,19 @@ function activityCsv(sessions: number): string {
   return `date,type,duration,distance,title,notes\n${rows.join("\n")}\n`;
 }
 
-/** A Strong export: `sessions` workouts of 20 sets, three exercises not in the library. */
-function strongCsv(sessions: number): string {
+/**
+ * A Strong export: `sessions` workouts of `sets` sets (at least 6), three exercises not in the library; `note` is the
+ * workout note Strong repeats on every row.
+ */
+function strongCsv(sessions: number, sets = 20, note = ""): string {
   const head =
     "Date;Workout Name;Duration;Exercise Name;Set Order;Weight;Reps;Distance;Seconds;Notes;Workout Notes;RPE";
   const rows: string[] = [];
   for (let w = 0; w < sessions; w++) {
     const when = new Date(Date.UTC(2024, 0, 1, 18) + w * DAY).toISOString().slice(0, 19).replace("T", " ");
-    for (let k = 0; k < 20; k++) {
-      const exercise = k < 15 ? "Bench Press (Barbell)" : `Mystery Press ${k % 3}`;
-      rows.push(`${when};Push;1h;${exercise};${k + 1};60;5;0;0;;;`);
+    for (let k = 0; k < sets; k++) {
+      const exercise = k < sets - 5 ? "Bench Press (Barbell)" : `Mystery Press ${k % 3}`;
+      rows.push(`${when};Push;1h;${exercise};${k + 1};60;5;0;0;;${note};`);
     }
   }
   return `${head}\n${rows.join("\n")}\n`;
@@ -302,7 +315,8 @@ describe("queued workout file imports", () => {
   it("a large Strong export creates its custom exercises once across slices", async () => {
     const { db } = testDb();
     const user = await seedUser(db);
-    const csv = strongCsv(WRITE_SESSIONS + 50);
+    // Twelve sets keep it inside IMPORT_MAX_ROWS; the note makes it a queued file.
+    const csv = strongCsv(WRITE_SESSIONS + 50, 12, "Felt strong today ".repeat(3));
     expect(csv.length).toBeGreaterThan(INLINE_FILE_BYTES);
     const queue = recordingQueue();
     const ctx = queuedCtx(queue);
@@ -318,13 +332,52 @@ describe("queued workout file imports", () => {
       found: WRITE_SESSIONS + 50,
       imported: WRITE_SESSIONS + 50,
       duplicates: 0,
-      sets: (WRITE_SESSIONS + 50) * 20,
+      sets: (WRITE_SESSIONS + 50) * 12,
     });
     expect([...(status.result.new_exercises as string[])].sort()).toEqual([
       "Mystery Press 0",
       "Mystery Press 1",
       "Mystery Press 2",
     ]);
+    const customs = await db.select().from(customExercises).where(eq(customExercises.userId, user.userId));
+    expect(customs).toHaveLength(3);
+  }, 120_000);
+
+  it("one upload writes at most IMPORT_MAX_ROWS rows; the same file again continues where it stopped", async () => {
+    const { db } = testDb();
+    const user = await seedUser(db);
+    // 300 sessions of 20 sets: 6,000 sets, about 26,000 D1 rows, more than a quarter of the account's day on Free.
+    const total = WRITE_SESSIONS + 50;
+    const csv = strongCsv(total);
+    const perSession = ROWS_PER_SESSION + 20 * ROWS_PER_SET;
+    const fits = Math.floor(IMPORT_MAX_ROWS / perSession);
+    expect(fits).toBeLessThan(total);
+    const result = async () => {
+      const queue = recordingQueue();
+      const ctx = queuedCtx(queue);
+      const res = (await importFile(ctx, authedBatch(ctx.db, user), request("strong.csv", csv))) as Json;
+      await drain(queue);
+      const status = (await importStatus(ctx, authedBatch(db, user), res.job_id as string)) as unknown as {
+        status: string;
+        result: Json;
+      };
+      expect(status.status).toBe("done");
+      return status.result;
+    };
+    const sets = async () =>
+      (await db.select().from(workoutSets).where(eq(workoutSets.userId, user.userId))).length;
+
+    const first = await result();
+    expect(first).toMatchObject({ found: total, imported: fits, duplicates: 0, sets: fits * 20 });
+    expect((first.problems as string[])[0]).toBe(
+      `This file is large: ${total - fits} more sessions are waiting. Upload the same file again to import them.`,
+    );
+    expect(fits * perSession).toBeLessThanOrEqual(IMPORT_MAX_ROWS);
+    expect(await sets()).toBe(fits * 20);
+
+    const second = await result();
+    expect(second).toMatchObject({ found: total, imported: total - fits, duplicates: fits, problems: [] });
+    expect(await sets()).toBe(total * 20);
     const customs = await db.select().from(customExercises).where(eq(customExercises.userId, user.userId));
     expect(customs).toHaveLength(3);
   }, 120_000);

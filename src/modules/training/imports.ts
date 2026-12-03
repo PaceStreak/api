@@ -85,6 +85,20 @@ export const INLINE_FILE_BYTES = 256 * 1024;
 /** Sessions one queued `file-import` message writes: a duplicate read and one write, well inside the D1 budget. */
 export const WRITE_SESSIONS = 250;
 
+/** D1 rows one imported session writes: the row and its seven index entries. */
+export const ROWS_PER_SESSION = 8;
+/** D1 rows one imported set writes: the row, its primary key and two index entries. */
+export const ROWS_PER_SET = 4;
+/**
+ * Most D1 rows one upload writes, against the 100,000 rows written a day that every account, production and staging
+ * share on Free (src/lib/plan.ts), as the habits import is held to IMPORT_MAX_DAYS: years of Strong history would
+ * spend most of the day in one upload. Sessions past it are counted and left; the same file uploaded again skips
+ * what is already here and continues.
+ */
+export const IMPORT_MAX_ROWS = 20_000;
+
+const rowsFor = (sets: number) => ROWS_PER_SESSION + ROWS_PER_SET * sets;
+
 /** The upload's form fields, kept on the job for the queued path. */
 interface UploadOptions {
   filename: string;
@@ -109,16 +123,28 @@ interface Counts {
   duplicates: number;
   sets: number;
   newExercises: string[];
+  /** New sessions left for the next upload of the file (IMPORT_MAX_ROWS). */
+  remaining: number;
 }
 
 const LIFTING_FORMATS: ReadonlySet<string> = new Set(["strong", "hevy", "fitnotes"]);
 
-const noCounts = (): Counts => ({ imported: 0, duplicates: 0, sets: 0, newExercises: [] });
+const noCounts = (): Counts => ({ imported: 0, duplicates: 0, sets: 0, newExercises: [], remaining: 0 });
+
+/** Rows an import has written so far, by IMPORT_MAX_ROWS's measure. */
+const rowsWritten = (c: Counts) => c.imported * ROWS_PER_SESSION + c.sets * ROWS_PER_SET;
 
 /** The answer the app reads, from a prepared file and what was written. */
 function answer(p: Prepared, c: Counts) {
   const base = { format: p.format, found: p.found, imported: c.imported, duplicates: c.duplicates };
-  const problems = { problems: p.problems.slice(0, 50), more_problems: Math.max(0, p.problems.length - 50) };
+  const all =
+    c.remaining > 0
+      ? [
+          `This file is large: ${c.remaining} more sessions are waiting. Upload the same file again to import them.`,
+          ...p.problems,
+        ]
+      : p.problems;
+  const problems = { problems: all.slice(0, 50), more_problems: Math.max(0, all.length - 50) };
   if (!LIFTING_FORMATS.has(p.format)) return { ...base, ...problems };
   return { ...base, sets: c.sets, new_exercises: c.newExercises.slice(0, 50), ...problems };
 }
@@ -223,7 +249,7 @@ async function writePart(
   tz: string,
   p: Prepared,
   part: { from: number; to: number },
-  extra: { pre: Stmt[]; post: (c: Counts) => Stmt[]; rebuild: boolean },
+  extra: { pre: Stmt[]; post: (c: Counts) => Stmt[]; rebuild: boolean; budget: number },
   known: readonly { id: string; name: string }[] | null = null,
 ): Promise<Counts> {
   if (LIFTING_FORMATS.has(p.format)) {
@@ -236,10 +262,12 @@ async function writePart(
     duplicates: w.duplicates,
     sets: 0,
     newExercises: [],
+    remaining: w.remaining,
   });
   const w = await write(ctx, batch, tz, p.activity.slice(part.from, part.to), extra.pre, {
     post: (x) => extra.post(counts(x)),
     rebuild: extra.rebuild,
+    budget: extra.budget,
   });
   return counts(w);
 }
@@ -267,7 +295,7 @@ export async function importFile(ctx: Ctx, authed: AuthedBatch, req: Request) {
     p.timezone,
     prepared,
     { from: 0, to: sessionsOf(prepared) },
-    { pre: [], post: () => [], rebuild: true },
+    { pre: [], post: () => [], rebuild: true, budget: IMPORT_MAX_ROWS },
     customs,
   );
   return answer(prepared, counts);
@@ -490,6 +518,8 @@ export async function fileImportSlice(ctx: Ctx, jobId: string): Promise<void> {
     duplicates: state.counts.duplicates + c.duplicates,
     sets: state.counts.sets + c.sets,
     newExercises: [...state.counts.newExercises, ...c.newExercises],
+    // A job queued before the cap existed carries no `remaining`.
+    remaining: (state.counts.remaining ?? 0) + c.remaining,
   });
   let counts: Counts;
   try {
@@ -516,6 +546,7 @@ export async function fileImportSlice(ctx: Ctx, jobId: string): Promise<void> {
           ];
         },
         rebuild: false,
+        budget: IMPORT_MAX_ROWS - rowsWritten(state.counts),
       },
     );
   } catch (err) {
@@ -544,7 +575,7 @@ interface Candidate {
 /** The request's batch, or the consumer's (`jobBatch`): the same `read`/`write` shape. */
 type Batch = Pick<AuthedBatch, "userId" | "read" | "write">;
 
-type Written = { imported: number; duplicates: number; sets: number };
+type Written = { imported: number; duplicates: number; sets: number; remaining: number };
 
 /**
  * Duplicate check and one write for every imported session; then a queued rebuild unless `opts.rebuild` is false.
@@ -556,12 +587,14 @@ async function write(
   tz: string,
   candidates: readonly Candidate[],
   pre: readonly Stmt[],
-  opts: { post?: (w: Written) => Stmt[]; rebuild?: boolean; seenBefore?: boolean } = {},
+  opts: { post?: (w: Written) => Stmt[]; rebuild?: boolean; seenBefore?: boolean; budget?: number } = {},
 ): Promise<Written & { importedIds: Set<string> }> {
   const db = ctx.db;
   const uid = authed.userId;
   const now = ctx.clock.now();
-  const out = { imported: 0, duplicates: 0, sets: 0, importedIds: new Set<string>() };
+  const out = { imported: 0, duplicates: 0, sets: 0, remaining: 0, importedIds: new Set<string>() };
+  // Rows this write may still spend (IMPORT_MAX_ROWS); once a session does not fit, every later new one waits.
+  let left = opts.budget ?? IMPORT_MAX_ROWS;
   // Sessions of this very file already written (an upload retried after its rebuild could not be queued): the
   // rebuild is asked for again, since nothing else would ever fold them into the streak. It is idempotent.
   let seenBefore = opts.seenBefore ?? false;
@@ -602,6 +635,11 @@ async function write(
       out.duplicates++;
       continue;
     }
+    if (out.remaining > 0 || rowsFor(c.sets.length) > left) {
+      out.remaining++;
+      continue;
+    }
+    left -= rowsFor(c.sets.length);
     const local = localParts(c.startedAt, tz);
     const w: WorkoutRow = {
       ...(old ?? {
@@ -710,7 +748,7 @@ async function importLifting(
   tz: string,
   sessions: readonly { s: LiftingSession; id: string }[],
   customs: readonly { id: string; name: string }[],
-  extra: { pre: Stmt[]; post: (c: Counts) => Stmt[]; rebuild: boolean },
+  extra: { pre: Stmt[]; post: (c: Counts) => Stmt[]; rebuild: boolean; budget: number },
 ): Promise<Counts> {
   const now = ctx.clock.now();
   const uid = authed.userId;
@@ -733,15 +771,19 @@ async function importLifting(
     resolved.set(name, found);
     return found;
   };
+  // New sessions past the row budget: left before their exercise names are resolved, so they create no customs.
+  let remaining = 0;
   const counts = (w: Written): Counts => ({
     imported: w.imported,
-    duplicates: sessions.length - w.imported,
+    duplicates: sessions.length - w.imported - remaining - w.remaining,
     sets: w.sets,
     newExercises: created.map((c) => c.name),
+    remaining: remaining + w.remaining,
   });
   const db = ctx.db;
   const candidates: Candidate[] = [];
   let seenBefore = false;
+  let left = extra.budget;
   if (sessions.length > 0) {
     const times = sessions.map((x) => x.s.startedAt);
     const [, existing, window] = await authed.read(
@@ -760,6 +802,11 @@ async function importLifting(
       if (old !== undefined && old.userId === uid && old.deletedAt === null && old.source === "import")
         seenBefore = true;
       if (clash || (old !== undefined && (old.deletedAt === null || old.userId !== uid))) continue;
+      if (remaining > 0 || rowsFor(x.s.sets.length) > left) {
+        remaining++;
+        continue;
+      }
+      left -= rowsFor(x.s.sets.length);
       live.push(x.s.startedAt);
       fresh.push(x);
     }
@@ -824,6 +871,7 @@ async function importLifting(
     post: (x) => extra.post(counts(x)),
     rebuild: extra.rebuild,
     seenBefore,
+    budget: extra.budget,
   });
   return counts(w);
 }

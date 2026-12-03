@@ -100,6 +100,26 @@ class BlobColumns(unittest.TestCase):
         self.assertIn("('p1', '\\x0102ff'::bytea)", script)
 
 
+class RecordingTheRun(unittest.TestCase):
+    """Once Postgres has committed the copy, failing to stamp backup_runs only warns: the backup is good."""
+
+    def test_a_committed_copy_is_recorded(self):
+        d1 = FakeD1()
+        run_backup(d1)
+        self.assertEqual(d1.db.execute("SELECT name, table_count FROM backup_runs").fetchall(), [("neon", 3)])
+
+    def test_a_network_failure_while_recording_only_warns(self):
+        for error in (
+            urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer")),
+            TimeoutError("The read operation timed out"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                d1 = FakeD1()
+                d1.write_error = error
+                run_backup(d1)
+                self.assertEqual(d1.db.execute("SELECT count(*) FROM backup_runs").fetchone(), (0,))
+
+
 @unittest.skipUnless(os.environ.get("BACKUP_TEST_DATABASE_URL"), "BACKUP_TEST_DATABASE_URL not set")
 class AgainstPostgres(unittest.TestCase):
     """The same copies loaded by the real psql into a throwaway database."""

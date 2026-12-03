@@ -94,6 +94,10 @@ def d1(sql: str, params: list | None = None) -> list[dict]:
         except ValueError:
             errors = None
         raise SystemExit(f"D1 query failed: HTTP {e.code} {errors}") from None
+    except (OSError, ValueError) as e:
+        # No answer at all: a reset, a DNS failure, a timeout (URLError and TimeoutError are OSErrors) or a body that
+        # isn't JSON. A SystemExit like the rest, so a failed backup_runs stamp after the commit only warns.
+        raise SystemExit(f"D1 query failed: {type(e).__name__}: {e}") from None
     if not body.get("success"):
         raise SystemExit(f"D1 query failed: {body.get('errors')}")
     return body["result"][0]["results"]

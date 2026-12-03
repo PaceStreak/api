@@ -2,13 +2,20 @@
  * Bugs found in the fourth review round (2026-12-03) in auth, the admin merge, the calendar feed and the error
  * groups. Each test failed on the code before its fix.
  */
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { Client, PASSWORD, register, sent } from "./fixtures/auth.ts";
+import { auditLog, profiles } from "../src/db/schema/index.ts";
+import { uuid7 } from "../src/lib/uuid7.ts";
+import { mergeSlice } from "../src/modules/admin/service.ts";
+import { Client, PASSWORD, register, sent, signup } from "./fixtures/auth.ts";
 import { useFixedClock } from "./fixtures/clock.ts";
-import { jsonOf } from "./fixtures/http.ts";
+import { testDb } from "./fixtures/db.ts";
+import { api, jsonOf } from "./fixtures/http.ts";
+import { jobCtx } from "./jobs/helpers.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: response bodies are checked field by field.
 type Json = any;
+const { db } = testDb();
 
 const mailsTo = (email: string, subject: string) =>
   sent.filter((m) => m.startsWith(`[email:console] to=${email} `) && m.includes(subject)).length;
@@ -36,5 +43,47 @@ describe("emailed sign-in codes and the anonymous code routes", () => {
     expect(body.mfa_required).toBe(true);
     expect(body.method).toBe("email");
     expect(mailsTo(email, "subject=Your PaceStreak sign-in code")).toBe(1);
+  });
+});
+
+describe("a merge that keeps the source's profile", () => {
+  it("keeps it when the destination makes a request between slices", async () => {
+    const a = await signup();
+    const b = await signup();
+    const now = Date.now();
+    const handle = `kept_${crypto.randomUUID().slice(0, 8)}`;
+    await db.insert(profiles).values({ userId: a.userId, createdAt: now, updatedAt: now, handle, onboardedAt: now });
+    await db.insert(profiles).values({ userId: b.userId, createdAt: now, updatedAt: now, handle: `gone_${now}` });
+    const auditId = uuid7(now);
+    await db.insert(auditLog).values({
+      id: auditId,
+      actorId: b.userId,
+      action: "user.merge",
+      targetType: "user",
+      targetId: b.userId,
+      detail: { source: a.userId, status: "running" },
+      createdAt: now,
+      updatedAt: now,
+    });
+    let msg: Parameters<typeof mergeSlice>[1] | null = {
+      type: "merge-slice",
+      source: a.userId,
+      into: b.userId,
+      keepSourceProfile: true,
+      auditId,
+      from: 0,
+      moved: {},
+    };
+    let slices = 0;
+    while (msg !== null) {
+      msg = await mergeSlice(jobCtx(), msg);
+      slices++;
+      // The destination stays signed in during the merge, and its app reads /v1/me between queue messages.
+      if (msg !== null) expect((await api("/v1/me", { token: b.token })).status).toBe(200);
+    }
+    expect(slices).toBeGreaterThan(2);
+    const kept = await db.select().from(profiles).where(eq(profiles.userId, b.userId));
+    expect(kept.map((p) => p.handle)).toEqual([handle]);
+    expect(kept[0]?.onboardedAt).toBe(now);
   });
 });

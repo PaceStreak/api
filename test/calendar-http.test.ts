@@ -113,6 +113,52 @@ describe("the backdate and future limits", () => {
     expect(res.status, await res.clone().text()).toBe(status);
     if (status === 200) expect((await jsonOf<Json>(res)).workout.local_date).toBe(localDate(startedAt, tz));
   });
+
+  it("limit logging, not editing: a session past the limit can still be edited and brought back", async () => {
+    const clock = useFixedClock(now);
+    const me = await person({ timezone: "Europe/London" });
+    const id = crypto.randomUUID();
+    const started = now - DAY;
+    const put = (token: string, startedAt: number, at: number, extra: Record<string, unknown> = {}) =>
+      api(`/v1/workouts/${id}`, { method: "PUT", token, json: session(startedAt, at, extra) });
+    expect((await put(me.token, started, now)).status).toBe(200);
+
+    // Two months on, the session is past the limit.
+    const later = now + 60 * DAY;
+    clock.set(later);
+    const token = (await login(me.email)).token;
+    const edit = await put(token, started, later, { notes: "felt strong" });
+    expect(edit.status, await edit.clone().text()).toBe(200);
+    expect((await jsonOf<Json>(edit)).workout.notes).toBe("felt strong");
+
+    // Deleted, then Undo puts it back as it was.
+    const del = await api(`/v1/workouts/${id}?client_updated_at=${encodeURIComponent(iso(later + MIN))}`, {
+      method: "DELETE",
+      token,
+    });
+    expect((await jsonOf<Json>(del)).applied).toBe(true);
+    const undo: Json = await jsonOf(
+      await api("/v1/workouts/batch", {
+        token,
+        json: {
+          ops: [
+            {
+              op: "put",
+              id,
+              client_updated_at: iso(later + 2 * MIN),
+              workout: session(started, later + 2 * MIN),
+            },
+          ],
+        },
+      }),
+    );
+    expect(undo.results[0], JSON.stringify(undo)).toMatchObject({ ok: true, applied: true });
+    expect(undo.results[0].workout.deleted_at).toBeNull();
+
+    // A new start past the limit, earlier or later, is logging it there: still limited.
+    expect((await put(token, started - DAY, later + 3 * MIN)).status).toBe(422);
+    expect((await put(token, started + DAY, later + 4 * MIN)).status).toBe(422);
+  });
 });
 
 describe("the calendar feed's planned training days", () => {

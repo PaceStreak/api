@@ -5,12 +5,14 @@
 import { eq, like } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { auditLog, clientErrors, profiles, rateCounters } from "../src/db/schema/index.ts";
+import { SITEVERIFY_URL, verifyTurnstile } from "../src/lib/turnstile.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
 import { mergeSlice } from "../src/modules/admin/service.ts";
 import { recordFailures } from "../src/modules/ops/service.ts";
 import { Client, PASSWORD, register, sent, signup } from "./fixtures/auth.ts";
 import { useFixedClock } from "./fixtures/clock.ts";
 import { testDb } from "./fixtures/db.ts";
+import { mockFetch } from "./fixtures/fetch.ts";
 import { api, jsonOf, randomIp } from "./fixtures/http.ts";
 import { person } from "./fixtures/profile.ts";
 import { jobCtx } from "./jobs/helpers.ts";
@@ -146,5 +148,31 @@ describe("crash groups", () => {
     expect(rows[0]?.message).toBe(
       "Server error: TypeError: Cannot read properties of undefined (reading '...')",
     );
+  });
+});
+
+describe("Turnstile's retry", () => {
+  it("gets the first attempt's answer when that attempt redeemed the token", async () => {
+    // Siteverify as Cloudflare documents it: a token validates once; a repeat with the first call's
+    // idempotency_key gets the first call's answer, anything else `timeout-or-duplicate`.
+    const redeemed = new Map<string, string>();
+    let calls = 0;
+    mockFetch(SITEVERIFY_URL, async (req) => {
+      calls++;
+      const form = new URLSearchParams(await req.text());
+      const token = form.get("response") ?? "";
+      const key = form.get("idempotency_key") ?? "";
+      if (!redeemed.has(token)) {
+        redeemed.set(token, key);
+        // Redeemed, but the answer never makes it back.
+        return new Response("upstream reset", { status: 502 });
+      }
+      const again = key !== "" && redeemed.get(token) === key;
+      return Response.json(
+        again ? { success: true } : { success: false, "error-codes": ["timeout-or-duplicate"] },
+      );
+    });
+    await expect(verifyTurnstile({ secret: "s", token: "tok", remoteIp: null })).resolves.toBeUndefined();
+    expect(calls).toBe(2);
   });
 });

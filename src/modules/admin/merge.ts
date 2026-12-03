@@ -8,7 +8,8 @@
  *   start opening the destination. A trusted device moved across would let the source's browser skip the
  *   destination's sign-in code whenever the two token versions happen to match.
  * - A row that would point an account at itself (following, blocking, pairing with yourself) is dropped.
- * - When a moved row collides with one the destination already has, the destination's row wins.
+ * - When a moved row collides with one the destination already has, the destination's row wins, except the
+ *   profile and its projection with `keep_source_profile`.
  *
  * Postgres did this with a savepoint per column and a row-by-row retry. D1 has no savepoints, so each column is
  * `UPDATE OR IGNORE` (moves every row that does not collide; OR IGNORE also skips CHECK failures) followed by
@@ -52,12 +53,11 @@ export function mergePlan(db: Db, source: string, dest: string, keepSourceProfil
   }
   const statements: SQL[] = [];
   const counts = new Map<number, string>();
-  if (keepSourceProfile) {
-    // The destination keeps its login; the person-facing profile and its projection come from the source.
-    for (const table of ["profiles", "user_stats"]) {
-      if (byTable.has(table)) statements.push(sql`DELETE FROM ${q(table)} WHERE user_id = ${dest}`);
-    }
-  }
+  // The destination keeps its login; with `keepSourceProfile` the person-facing profile and its projection come
+  // from the source. One `UPDATE OR REPLACE` moves the source's row and drops the destination's colliding one: a
+  // DELETE of the destination's row slices ahead of the move let a request from the destination (still signed in)
+  // recreate a blank profile in between, which then won the collision and the source's profile was deleted.
+  const sourceWins = new Set(keepSourceProfile ? ["profiles", "user_stats"] : []);
   if (byTable.has("workouts")) {
     // Sessions sync by `seq`: moved with the seq they had, they sit below every cursor the destination's devices
     // already hold, and `/workouts/changes` never hands them over. The cursor moves by the number of sessions,
@@ -88,7 +88,8 @@ export function mergePlan(db: Db, source: string, dest: string, keepSourceProfil
     for (const column of columns) {
       const c = q(column);
       counts.set(statements.length, table);
-      statements.push(sql`UPDATE OR IGNORE ${t} SET ${c} = ${dest} WHERE ${c} = ${source}`);
+      const conflict = sql.raw(sourceWins.has(table) ? "OR REPLACE" : "OR IGNORE");
+      statements.push(sql`UPDATE ${conflict} ${t} SET ${c} = ${dest} WHERE ${c} = ${source}`);
       statements.push(sql`DELETE FROM ${t} WHERE ${c} = ${source}`);
     }
   }

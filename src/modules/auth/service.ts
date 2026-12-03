@@ -416,13 +416,14 @@ export async function login(
 
 /**
  * The caps every emailed sign-in code counts toward, from a new sign-in or a resend: five an hour per account
- * (`loginCodeResend`) and the account's mailed codes a day (`codeMailAccount`, shared with verification, reset and
- * email-change codes). Without them, signing in again (or again resending) mailed a code each time, and one known
- * password could spend the day's mail budget.
+ * (`loginCodeResend`) and ten a day (`loginCodeDaily`). Without them, signing in again (or again resending) mailed
+ * a code each time, and one known password could spend the day's mail budget. The daily cap is not the one
+ * verification, reset and email-change codes share (`codeMailAccount`): forgot-password spends that with nothing
+ * but the address, and a sign-in over it gets no challenge, so not even a recovery code could finish it.
  */
 function signInCodeCaps(ctx: Ctx, userId: string, now: number) {
   const hourly = perUser(ctx.db, BUCKETS.loginCodeResend, userId, now);
-  const daily = perUser(ctx.db, BUCKETS.codeMailAccount, userId, now);
+  const daily = perUser(ctx.db, BUCKETS.loginCodeDaily, userId, now);
   return {
     counters: [hourly.counter, daily.counter] as const,
     allowed: sql`(${hourly.allowed} AND ${daily.allowed})`,

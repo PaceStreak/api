@@ -678,8 +678,8 @@ export async function feed(ctx: Ctx, token: string): Promise<Response> {
   if (cached !== undefined) return new Response(cached.body, { headers: FEED_HEADERS });
   const now = ctx.clock.now();
   const since = now - FEED_HISTORY_DAYS * 86_400_000;
-  // Keyed on the hash, never the token.
-  const limit = calendarFeedCounter(ctx.db, hash.slice(0, 16), now);
+  // Keyed on the hash, never the token; counted only for a token that opens a feed.
+  const limit = calendarFeedCounter(ctx.db, hash.slice(0, 16), now, repo.feedExists(hash));
   const [counter, owners, workouts, pauses] = await runBatch(ctx.db, [
     limit.counter,
     repo.feedOwner(ctx.db, hash),

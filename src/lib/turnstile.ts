@@ -1,7 +1,8 @@
 /**
  * Cloudflare Turnstile siteverify (spec/core.md §2.4). Off when no secret is configured; otherwise fails closed:
  * an unreachable or garbled siteverify is a 503, never a pass. A failed attempt (network error, timeout, 5xx or
- * non-JSON) is retried once, so one dropped connection doesn't fail a sign-in; a definite answer is never retried.
+ * non-JSON) is retried once with the same idempotency_key, so one dropped connection doesn't fail a sign-in; a
+ * definite answer is never retried.
  */
 import { HttpError } from "./errors.ts";
 
@@ -24,7 +25,14 @@ export interface TurnstileOptions {
 export async function verifyTurnstile({ secret, token, remoteIp }: TurnstileOptions): Promise<void> {
   if (secret === null) return;
   if (!token) throw new HttpError(400, NEED_TOKEN);
-  const body = new URLSearchParams({ secret, response: token, remoteip: remoteIp ?? "" });
+  // Tokens validate once. When the first attempt reached Cloudflare and only its answer was lost, the retry gets
+  // that answer through the shared idempotency_key, instead of `timeout-or-duplicate`.
+  const body = new URLSearchParams({
+    secret,
+    response: token,
+    remoteip: remoteIp ?? "",
+    idempotency_key: crypto.randomUUID(),
+  });
   let payload: unknown;
   for (let attempt = 1; ; attempt++) {
     try {

@@ -52,6 +52,7 @@ import {
   workoutSets,
   workouts,
 } from "../../db/schema/index.ts";
+import { counterUpsertWhenSql } from "../../lib/ratelimit.ts";
 
 // ---- export reads -------------------------------------------------------------------------------------------
 
@@ -582,6 +583,10 @@ export const setFeed = (db: Db, u: string, hash: string | null, now: number, all
     .set({ calendarTokenHash: hash, calendarTokenCreatedAt: hash === null ? null : now, updatedAt: now })
     .where(allowed === undefined ? eq(profiles.userId, u) : and(eq(profiles.userId, u), allowed));
 
+/** True while some profile's calendar feed is `hash`: the condition on the feed's rate counter. */
+export const feedExists = (hash: string) =>
+  sql`EXISTS (SELECT 1 FROM profiles WHERE calendar_token_hash = ${hash})`;
+
 /** The feed's owner, if the account may still serve it. */
 export const feedOwner = (db: Db, hash: string) =>
   db
@@ -736,6 +741,7 @@ export const explain: ExplainCase[] = [
   { name: "account.recentEvents", build: (db) => recentEvents(db, U) },
   { name: "account.calendarState", build: (db) => calendarState(db, U) },
   { name: "account.setFeed", build: (db) => setFeed(db, U, "h", 0) },
+  { name: "account.feedCounter", build: () => counterUpsertWhenSql("cal:h", 3600, 0, feedExists("h")) },
   { name: "account.feedOwner", build: (db) => feedOwner(db, "h") },
   { name: "account.feedWorkouts", build: (db) => feedWorkouts(db, "h", 0, "2026-01-01") },
   { name: "account.feedPauses", build: (db) => feedPauses(db, "h") },

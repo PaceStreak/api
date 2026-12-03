@@ -192,5 +192,27 @@ export const perUser = (db: Db, b: Bucket, subject: string, now: number) =>
 /** Calendar feed: 120 fetches per hour per token, keyed `cal:<token_hash>` (DESIGN.md §7). */
 export const CALENDAR_FEED = { limit: 120, windowSec: 3600 } as const;
 
-export const calendarFeedCounter = (db: Db, tokenHash: string, now: number) =>
-  plan(db, `cal:${tokenHash}`, CALENDAR_FEED.limit, CALENDAR_FEED.windowSec, now);
+/**
+ * `counterUpsert` that only counts while `when` holds: no row is written, and no `{ count }` returned, otherwise.
+ * The INSERT ... SELECT needs its WHERE for SQLite to read the ON CONFLICT clause as the upsert's.
+ */
+export const counterUpsertWhenSql = (key: string, windowSec: number, now: number, when: SQL) =>
+  sql`INSERT INTO rate_counters (key, window_start, count) SELECT ${key}, ${windowStart(now, windowSec)}, 1 WHERE ${when}
+    ON CONFLICT (key) DO UPDATE SET
+      count = CASE WHEN rate_counters.window_start = excluded.window_start THEN rate_counters.count + 1 ELSE 1 END,
+      window_start = excluded.window_start
+    RETURNING count`;
+
+/**
+ * The feed's counter, written only `when` the token opens a feed: the route is anonymous, so counting every
+ * made-up token wrote a fresh row (three with its indexes) per request against D1's daily rows-written quota.
+ */
+export const calendarFeedCounter = (db: Db, tokenHash: string, now: number, when: SQL = sql`1`) => {
+  const key = `cal:${tokenHash}`;
+  return {
+    key,
+    counter: db.all<{ count: number }>(counterUpsertWhenSql(key, CALENDAR_FEED.windowSec, now, when)),
+    allowed: underLimit(key, CALENDAR_FEED.limit),
+    check: (rows: readonly { count: number }[]) => assertUnderLimit(rows, CALENDAR_FEED.limit),
+  };
+};

@@ -431,7 +431,8 @@ const doc = {
             type: "string",
             description:
               "On the few errors a client must tell apart from others with the same status: " +
-              "`unknown_credential` (401 from passkey sign-in: no passkey has that credential id).",
+              "`unknown_credential` (401 from passkey sign-in: no passkey has that credential id), " +
+              "`backup_off` (409 from a photo upload: the account's photo backup is off).",
           },
         },
         required: ["detail"],

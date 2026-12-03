@@ -5,14 +5,17 @@
  */
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { runBatch } from "../src/db/batch.ts";
 import { blocks, userAchievements } from "../src/db/schema/index.ts";
 import type { JobMessage } from "../src/jobs/dispatch.ts";
 import { createJobRegistry, runTick } from "../src/jobs/scheduled.ts";
 import { registerJobs } from "../src/jobs/tasks/index.ts";
+import { seasonId } from "../src/lib/time.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
+import { summaryRefreshStatements } from "../src/modules/game/repo.ts";
 import { rarityOf } from "../src/modules/game/service.ts";
 import { testDb } from "./fixtures/db.ts";
-import { person, putWorkout, refreshGameSummaries, setProfile } from "./fixtures/game.ts";
+import { type Person, person, putWorkout, refreshGameSummaries, setProfile } from "./fixtures/game.ts";
 import { api, expectRoundTrips, jsonOf } from "./fixtures/http.ts";
 import { jobCtx } from "./jobs/helpers.ts";
 
@@ -66,6 +69,56 @@ describe("leaderboards from the hourly ranks", () => {
     // The similar scope reads the same snapshot.
     const similar = await board(d.token, "/v1/leaderboards/streak?scope=similar");
     expect(similar.me?.handle).toBe(d.handle);
+  });
+});
+
+describe("the hourly rebuild's writes", () => {
+  /** D1 rows written by one rebuild: each index entry counts against the account's 100,000 a day on Free. */
+  async function rebuild(): Promise<number> {
+    const ctx = jobCtx();
+    const now = ctx.clock.now();
+    const d = new Date(now);
+    const res = (await runBatch(
+      ctx.db,
+      summaryRefreshStatements(ctx.db, now, {
+        year: d.getUTCFullYear(),
+        season: seasonId(d.toISOString().slice(0, 10)),
+      }),
+    )) as unknown as { meta: { rows_written: number } }[];
+    return res.reduce((n, r) => n + r.meta.rows_written, 0);
+  }
+  const ranks = async (userId: string) =>
+    (
+      await env.DB.prepare("SELECT board, value, rank, pos FROM board_ranks WHERE user_id = ? ORDER BY board")
+        .bind(userId)
+        .all()
+    ).results;
+  const summary = async (key: string) =>
+    (await env.DB.prepare("SELECT n FROM game_summary WHERE key = ?").bind(key).first<{ n: number }>())?.n ??
+    null;
+
+  it("write nothing for ranks and counts that did not change, and keep up with the ones that did", async () => {
+    const people = [await person(), await person(), await person(), await person()];
+    for (const p of people) {
+      await setProfile(p.userId, { leaderboardOptIn: true });
+      await putWorkout(p.userId, { sets: [] });
+    }
+    await rebuild();
+    const [a, b] = people as [Person, Person];
+    const boards = (await ranks(a.userId)).length;
+    expect(boards).toBeGreaterThan(0);
+    const counted = await summary("board:streak");
+    // Nothing changed: only the `refreshed` stamp moves.
+    expect(await rebuild()).toBeLessThanOrEqual(2);
+
+    // One person leaves the board, another trains again: their rows follow, and the counts.
+    await setProfile(b.userId, { leaderboardOptIn: false });
+    await putWorkout(a.userId, { sets: [], startedAt: Date.now() - 86_400_000 });
+    const written = await rebuild();
+    expect(written).toBeGreaterThan(0);
+    expect(await ranks(b.userId)).toEqual([]);
+    expect(await summary("board:streak")).toBe((counted ?? 0) - 1);
+    expect(await rebuild()).toBeLessThanOrEqual(2);
   });
 });
 

@@ -2,12 +2,16 @@
  * Bugs found in the fourth review round over social, groups and habits (2026-12-03). Each test failed on the code
  * before its fix.
  */
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
+import { challenges } from "../src/db/schema/index.ts";
 import { addDays } from "../src/lib/time.ts";
+import { testDb } from "./fixtures/db.ts";
 import { api, jsonOf } from "./fixtures/http.ts";
 import { person } from "./fixtures/profile.ts";
 import { get, type Json, logSession, upload } from "./fixtures/training.ts";
 
+const { db } = testDb();
 const call = (token: string, method: string, path: string, json?: unknown) =>
   api(path, { token, method, ...(json === undefined ? {} : { json }) });
 const post = (token: string, path: string, json?: unknown) => call(token, "POST", path, json);
@@ -97,5 +101,34 @@ describe("unarchiving a habit", () => {
     expect(live).toHaveLength(30);
     // Unarchiving a habit that is already live changes nothing, so it isn't refused.
     await ok(await post(token, `/v1/habits/${live[0]?.id}/unarchive`));
+  });
+});
+
+describe("a challenge", () => {
+  it("can't be joined once its last day has passed, though it isn't resolved yet", async () => {
+    const a = await person();
+    const b = await person();
+    const c = await person();
+    const day = today();
+    const ch = await ok(
+      await post(a.token, "/v1/challenges", { title: "Week", starts_on: day, ends_on: addDays(day, 6) }),
+    );
+    await ok(await post(b.token, "/v1/challenges/join", { code: ch.invite_code }));
+    expect((await post(b.token, `/v1/challenges/${ch.id}/leave`)).status).toBe(204);
+    // It ran last week; the hourly job resolves it a day or two after its last day.
+    await db
+      .update(challenges)
+      .set({ startsOn: addDays(day, -9), endsOn: addDays(day, -3) })
+      .where(eq(challenges.id, ch.id));
+    expect((await ok(await api(`/v1/challenges/${ch.id}`, { token: a.token }))).status).toBe("finished");
+
+    for (const res of [
+      await post(c.token, "/v1/challenges/join", { code: ch.invite_code }),
+      await post(b.token, `/v1/challenges/${ch.id}/join`),
+    ]) {
+      expect(res.status).toBe(409);
+      expect(await jsonOf(res)).toEqual({ detail: "That challenge has finished" });
+    }
+    expect((await ok(await api(`/v1/challenges/${ch.id}`, { token: a.token }))).participants).toBe(1);
   });
 });

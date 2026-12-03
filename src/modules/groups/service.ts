@@ -852,9 +852,11 @@ async function join(
   ctx: Ctx,
   authed: AuthedBatch,
   c: ChallengeRow,
-  me: { weekStartsOn: number },
+  me: { weekStartsOn: number; timezone: string },
   r: JoinRows,
 ) {
+  // Past its last day it shows as finished, though the hourly job resolves it only a day or two later.
+  if (challengeStatus(c, todayIn(ctx, me)) === "finished") throw conflict("That challenge has finished");
   const uid = authed.userId;
   const now = ctx.clock.now();
   const stmts: Stmt[] = [];
@@ -901,7 +903,6 @@ export async function joinChallenge(ctx: Ctx, authed: AuthedBatch, challengeId: 
   );
   const me = requireSocial(ctx, user, meRows[0]);
   const c = visibleChallenge(rows, part, member);
-  if (c.resolvedAt !== null) throw conflict("That challenge has finished");
   return join(ctx, authed, c, me, { part, count, copy, plans, names });
 }
 

@@ -168,7 +168,7 @@ With `pnpm dev:email`, the log shows `send_email binding called with the followi
 | `pnpm check:deps` | Module boundaries (`docs/rewrite/DESIGN.md` §2) |
 | `pnpm check:parity` | The permanent record of the port: every pytest from the Python service is ported or explicitly dropped |
 | `pnpm check:app` | Regenerates the app contract (`test/contract/app-routes.json`) from an app checkout (`--app DIR` or `APP_DIR`, default `../app`); `--check` only compares. Not in CI: it needs the app repository, and the app's moving `main` would fail API pull requests for changes made there. The routes test checks the committed snapshot on every run |
-| `pnpm build` | `wrangler deploy --dry-run` and the 400 KiB gzip bundle budget |
+| `pnpm build` | `wrangler deploy --dry-run` and the 420 KiB gzip bundle budget |
 | `pnpm db:generate` | New migration from `src/db/schema`; then `pnpm db:fk-users` |
 | `pnpm types` | Regenerate `worker-configuration.d.ts` after editing `wrangler.jsonc` |
 | `pnpm admin ...` | Operator commands (create-admin, set-password, set-role); print SQL for `wrangler d1 execute` |

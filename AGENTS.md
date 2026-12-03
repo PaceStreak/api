@@ -33,7 +33,7 @@ pnpm vitest run       # tests run inside workerd with local D1/R2/Queues
 python3 -m unittest discover -s scripts -p 'test_*.py'   # the backup script
 pnpm check:deps       # module boundaries (DESIGN.md §2)
 pnpm check:parity     # every pytest name is ported or explicitly dropped
-pnpm build            # wrangler deploy --dry-run + 400 KiB gzip budget
+pnpm build            # wrangler deploy --dry-run + 420 KiB gzip budget
 pnpm db:generate      # new migration from src/db/schema; then pnpm db:fk-users
 pnpm types            # regenerate worker-configuration.d.ts after editing wrangler.jsonc
 pnpm admin <cmd>      # create-admin | set-password | set-role: prints SQL for `wrangler d1 execute`

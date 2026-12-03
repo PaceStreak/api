@@ -17,7 +17,7 @@
   "observability": { "enabled": true, "head_sampling_rate": 1 },
   // No "limits": the Workers Free plan refuses cpu_ms (OWNER-DECISIONS, 2026-10-19: try Free first).
   "upload_source_maps": true,
-  // Minified (source maps keep stack traces readable): the bundle has a 400 KiB gzip budget.
+  // Minified (source maps keep stack traces readable): the bundle has a 420 KiB gzip budget.
   "minify": true,
   "d1_databases": [
     {

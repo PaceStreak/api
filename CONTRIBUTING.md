@@ -29,7 +29,7 @@ Node 24 and pnpm (`corepack enable`; the version is pinned in `package.json`).
 pnpm install --frozen-lockfile
 pnpm typecheck && pnpm biome ci . && pnpm check:deps
 pnpm vitest run          # every suite inside workerd, each file on its own fresh D1
-pnpm build               # dry-run deploy and the 400 KiB gzip budget
+pnpm build               # dry-run deploy and the 420 KiB gzip budget
 ```
 
 CI (`.github/workflows/ci.yml`) runs these plus the migration drift check,

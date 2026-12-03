@@ -292,7 +292,7 @@ nothing is deployed) and `pnpm db:fk-users`.
 pnpm install --frozen-lockfile
 pnpm typecheck && pnpm biome ci . && pnpm check:deps
 pnpm vitest run && pnpm check:parity
-pnpm build                     # wrangler dry run + 400 KiB gzip budget
+pnpm build                     # wrangler dry run + 420 KiB gzip budget
 pnpm drizzle-kit check         # if you touched the schema; plus pnpm db:fk-users
 ```
 

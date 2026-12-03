@@ -516,8 +516,9 @@ export async function putReflection(
 function bounds(month: string): [string, string] {
   const [y, m] = month.split("-").map(Number) as [number, number];
   const first = `${month}-01`;
-  const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;
-  return [first, addDays(next, -1)];
+  // December ends on the 31st; going through the next year's first day breaks at 9999-12.
+  if (m === 12) return [first, `${month}-31`];
+  return [first, addDays(`${y}-${String(m + 1).padStart(2, "0")}-01`, -1)];
 }
 
 async function goalView(ctx: Ctx, authed: AuthedBatch, month: string | undefined) {

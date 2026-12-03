@@ -28,4 +28,23 @@ describe("fuzz regressions", () => {
       expect(res.status, await res.clone().text()).toBe(204);
     }
   });
+
+  it("the monthly goal for the calendar's last month is a 200, not a 500", async () => {
+    const me = await person();
+    const got = await api("/v1/me/monthly-goal?month=9999-12", { token: me.token });
+    expect(got.status, await got.clone().text()).toBe(200);
+    expect(await got.json()).toMatchObject({
+      month: "9999-12",
+      goal: null,
+      days_in_month: 31,
+      days_left: 31,
+    });
+    const put = await api("/v1/me/monthly-goal", {
+      method: "PUT",
+      json: { month: "9999-12", days: 5 },
+      token: me.token,
+    });
+    expect(put.status, await put.clone().text()).toBe(200);
+    expect(await put.json()).toMatchObject({ month: "9999-12", goal: 5, days_in_month: 31 });
+  });
 });

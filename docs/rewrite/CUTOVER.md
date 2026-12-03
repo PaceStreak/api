@@ -575,10 +575,11 @@ stay backward compatible).
 
 ## Messages in the dead-letter queue
 
-`pacestreak-jobs-dlq` has no consumer: a message there failed six attempts.
-List it in the dashboard (Queues → the DLQ → Messages), find the error in
-Workers Logs by the job name, fix and deploy, then send the body back to
-`pacestreak-jobs`. Consumers take one message per invocation, because D1
+A message in `pacestreak-jobs-dlq` failed six attempts. Its consumer records
+it for the hourly error alert (Admin > Ops), and a `file-import` job is failed
+and its owner told, so sending that one back does nothing: they upload the
+file again. For the others, find the error in Workers Logs by the job name,
+fix and deploy, then send the body back to `pacestreak-jobs`. Consumers take one message per invocation, because D1
 allows 50 statements per invocation on Free (1,000 on Paid); never raise
 `max_batch_size`.
 

@@ -4,7 +4,7 @@
  */
 
 import type { ConsumerRegistry } from "../../jobs/consumer.ts";
-import { fileImportSlice } from "./imports.ts";
+import { fileImportDeadLettered, fileImportSlice } from "./imports.ts";
 
 export { photoWipe } from "./body.ts";
 export { hrSummary, kmSplits, zoneSeconds } from "./importers.ts";
@@ -33,7 +33,11 @@ export {
   workoutOut,
 } from "./workouts.ts";
 
-/** Registers the `file-import` consumer (queued workout file imports). Called once from the Worker entry. */
+/**
+ * Registers the `file-import` consumer (queued workout file imports) and what happens when one of its messages is
+ * dead-lettered (the job fails and its owner is told). Called once from the Worker entry.
+ */
 export function registerConsumers(registry: ConsumerRegistry): void {
   registry.register("file-import", (ctx, msg) => fileImportSlice(ctx, msg.jobId));
+  registry.registerDeadLetter("file-import", (ctx, msg) => fileImportDeadLettered(ctx, msg.jobId));
 }

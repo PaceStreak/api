@@ -153,6 +153,8 @@ export const chains = (db: Db, userId: string) =>
       disciplines: streakChains.disciplines,
       targetHistory: streakChains.targetHistory,
       requirementsHistory: streakChains.requirementsHistory,
+      position: streakChains.position,
+      createdAt: streakChains.createdAt,
     })
     .from(streakChains)
     .where(and(eq(streakChains.userId, userId), eq(streakChains.archived, false)))
@@ -728,8 +730,14 @@ const ELIGIBLE_COLS = sql.raw(`eligible.user_id, eligible.handle, eligible.displ
  * The hourly rebuild of everything above, one atomic batch: every board ranked over everyone eligible and opted
  * in (the live board's filters, minus the viewer's blocks, which reads apply), the participant counts, the rarity
  * population and holders. Eleven statements; the only place that scans every profile.
+ *
+ * Rows that did not change are not written: D1 counts every row and index entry written against the account's
+ * 100,000 a day on Free (src/lib/plan.ts), and deleting and inserting every board row each hour spent about a
+ * thousand a day per opted-in person. Rows no longer eligible are deleted; the rest are upserted only where a value,
+ * rank or position moved.
  */
 export function summaryRefreshStatements(db: Db, now: number, opts: { year: number; season: string }) {
+  const eligible = sql`${socialOk(opts.year)} AND p.gamification_enabled = 1 AND p.leaderboard_opt_in = 1`;
   const ranks = (Object.keys(BOARDS) as Board[]).map((b) => {
     const col = sql.raw(`s.${BOARDS[b]}`);
     const seasonal = b.startsWith("season");
@@ -737,21 +745,38 @@ export function summaryRefreshStatements(db: Db, now: number, opts: { year: numb
       SELECT ${b}, p.user_id, ${col}, s.weekly_days4w, RANK() OVER (ORDER BY ${col} DESC),
              ROW_NUMBER() OVER (ORDER BY ${col} DESC, p.handle IS NULL, p.handle), ${seasonal ? opts.season : null}
         FROM profiles p JOIN user_stats s ON s.user_id = p.user_id
-       WHERE ${socialOk(opts.year)} AND p.gamification_enabled = 1 AND p.leaderboard_opt_in = 1
-         AND ${seasonal ? sql`s.season_id = ${opts.season}` : sql`1`}`);
+       WHERE ${eligible} AND ${seasonal ? sql`s.season_id = ${opts.season}` : sql`1`}
+      ON CONFLICT (board, user_id) DO UPDATE SET value = excluded.value, weekly_days4w = excluded.weekly_days4w,
+             rank = excluded.rank, pos = excluded.pos, season_id = excluded.season_id
+       WHERE board_ranks.value IS NOT excluded.value OR board_ranks.weekly_days4w IS NOT excluded.weekly_days4w
+          OR board_ranks.rank IS NOT excluded.rank OR board_ranks.pos IS NOT excluded.pos
+          OR board_ranks.season_id IS NOT excluded.season_id`);
   });
+  const boards = sql.join(
+    (Object.keys(BOARDS) as Board[]).map((b) => sql`${b}`),
+    sql`, `,
+  );
+  // A count is stamped when it changes; `refreshed` says when the last rebuild ran.
+  const counts = (select: ReturnType<typeof sql>) =>
+    db.run(sql`INSERT INTO game_summary (key, n, refreshed_at) ${select}
+      ON CONFLICT (key) DO UPDATE SET n = excluded.n, refreshed_at = excluded.refreshed_at
+       WHERE game_summary.n IS NOT excluded.n`);
   return [
-    db.run(sql`DELETE FROM board_ranks`),
-    db.run(sql`DELETE FROM game_summary`),
+    db.run(sql`DELETE FROM board_ranks WHERE board NOT IN (${boards}) OR NOT EXISTS (
+        SELECT 1 FROM profiles p JOIN user_stats s ON s.user_id = p.user_id
+         WHERE p.user_id = board_ranks.user_id AND ${eligible}
+           AND (board_ranks.board NOT LIKE 'season%' OR s.season_id = ${opts.season}))`),
     ...ranks,
-    db.run(sql`INSERT INTO game_summary (key, n, refreshed_at)
-      SELECT 'board:' || board, count(*), ${now} FROM board_ranks GROUP BY board`),
-    db.run(sql`INSERT INTO game_summary (key, n, refreshed_at)
-      SELECT 'population', count(*), ${now} FROM profiles WHERE onboarded_at IS NOT NULL`),
-    db.run(sql`INSERT INTO game_summary (key, n, refreshed_at)
-      SELECT 'ach:' || achievement_id || ':' || coalesce(tier, 'single'), count(*), ${now}
+    db.run(sql`DELETE FROM game_summary WHERE key NOT IN ('population', 'refreshed')
+        AND key NOT IN (SELECT 'board:' || board FROM board_ranks GROUP BY board)
+        AND key NOT IN (SELECT 'ach:' || achievement_id || ':' || coalesce(tier, 'single') FROM user_achievements
+                         GROUP BY achievement_id, tier)`),
+    counts(sql`SELECT 'board:' || board, count(*), ${now} FROM board_ranks GROUP BY board`),
+    counts(sql`SELECT 'population', count(*), ${now} FROM profiles WHERE onboarded_at IS NOT NULL`),
+    counts(sql`SELECT 'ach:' || achievement_id || ':' || coalesce(tier, 'single'), count(*), ${now}
         FROM user_achievements GROUP BY achievement_id, tier`),
-    db.run(sql`INSERT INTO game_summary (key, n, refreshed_at) VALUES ('refreshed', 1, ${now})`),
+    db.run(sql`INSERT INTO game_summary (key, n, refreshed_at) VALUES ('refreshed', 1, ${now})
+      ON CONFLICT (key) DO UPDATE SET refreshed_at = excluded.refreshed_at`),
   ];
 }
 

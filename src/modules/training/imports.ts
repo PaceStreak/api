@@ -25,7 +25,7 @@ import { enqueue } from "../../jobs/dispatch.ts";
 import { conflict, HttpError, notFound } from "../../lib/errors.ts";
 import { fold } from "../../lib/fold.ts";
 import { pyRound } from "../../lib/format.ts";
-import { BUCKETS, perUser } from "../../lib/ratelimit.ts";
+import { BUCKETS, bucketKey, perUser, windowStart } from "../../lib/ratelimit.ts";
 import { localParts } from "../../lib/time.ts";
 import { uuid7 } from "../../lib/uuid7.ts";
 import { enqueueRebuild } from "../game/service.ts";
@@ -85,6 +85,34 @@ export const INLINE_FILE_BYTES = 256 * 1024;
 /** Sessions one queued `file-import` message writes: a duplicate read and one write, well inside the D1 budget. */
 export const WRITE_SESSIONS = 250;
 
+/** D1 rows one imported session writes: the row and its seven index entries. */
+export const ROWS_PER_SESSION = 8;
+/** D1 rows one imported set writes: the row, its primary key and two index entries. */
+export const ROWS_PER_SET = 4;
+/**
+ * Most D1 rows one person's workout file imports write in a UTC day (D1's own day), against the 100,000 rows written
+ * a day that every account, production and staging share on Free (src/lib/plan.ts), as the habits import is held to
+ * IMPORT_MAX_DAYS: years of Strong history would spend most of the day in one upload. Counted across uploads on a
+ * `rate_counters` row (`importRowsKey`), bumped in the batch that writes the sessions, so uploading the file again
+ * the same day writes nothing more. New sessions past it are counted and left; the same file uploaded the next day
+ * skips what is already here and continues.
+ */
+export const IMPORT_MAX_ROWS = 20_000;
+const DAY_SECONDS = 86_400;
+
+/** The `rate_counters` key of a person's imported rows today (IMPORT_MAX_ROWS). */
+export const importRowsKey = (userId: string) => bucketKey("import_rows", userId);
+
+const rowsFor = (sets: number) => ROWS_PER_SESSION + ROWS_PER_SET * sets;
+
+/** Rows today's imports may still write, from `repo.importRowsOn`'s result. */
+const rowsLeft = (today: readonly { count: number }[]) =>
+  Math.max(0, IMPORT_MAX_ROWS - (today[0]?.count ?? 0));
+
+/** What the answer and the inbox note say about new sessions left for another day (IMPORT_MAX_ROWS). */
+export const waitingText = (n: number) =>
+  `${n} more session${n === 1 ? " is" : "s are"} waiting: imports are limited to ${IMPORT_MAX_ROWS.toLocaleString("en")} rows a day. Upload the same file again tomorrow (after 00:00 UTC) to import ${n === 1 ? "it" : "them"}; sessions already here are skipped.`;
+
 /** The upload's form fields, kept on the job for the queued path. */
 interface UploadOptions {
   filename: string;
@@ -109,16 +137,19 @@ interface Counts {
   duplicates: number;
   sets: number;
   newExercises: string[];
+  /** New sessions left for an upload of the file on another day (IMPORT_MAX_ROWS). */
+  remaining: number;
 }
 
 const LIFTING_FORMATS: ReadonlySet<string> = new Set(["strong", "hevy", "fitnotes"]);
 
-const noCounts = (): Counts => ({ imported: 0, duplicates: 0, sets: 0, newExercises: [] });
+const noCounts = (): Counts => ({ imported: 0, duplicates: 0, sets: 0, newExercises: [], remaining: 0 });
 
 /** The answer the app reads, from a prepared file and what was written. */
 function answer(p: Prepared, c: Counts) {
   const base = { format: p.format, found: p.found, imported: c.imported, duplicates: c.duplicates };
-  const problems = { problems: p.problems.slice(0, 50), more_problems: Math.max(0, p.problems.length - 50) };
+  const all = c.remaining > 0 ? [waitingText(c.remaining), ...p.problems] : p.problems;
+  const problems = { problems: all.slice(0, 50), more_problems: Math.max(0, all.length - 50) };
   if (!LIFTING_FORMATS.has(p.format)) return { ...base, ...problems };
   return { ...base, sets: c.sets, new_exercises: c.newExercises.slice(0, 50), ...problems };
 }
@@ -223,7 +254,7 @@ async function writePart(
   tz: string,
   p: Prepared,
   part: { from: number; to: number },
-  extra: { pre: Stmt[]; post: (c: Counts) => Stmt[]; rebuild: boolean },
+  extra: { pre: Stmt[]; post: (c: Counts) => Stmt[]; rebuild: boolean; budget: number },
   known: readonly { id: string; name: string }[] | null = null,
 ): Promise<Counts> {
   if (LIFTING_FORMATS.has(p.format)) {
@@ -236,10 +267,12 @@ async function writePart(
     duplicates: w.duplicates,
     sets: 0,
     newExercises: [],
+    remaining: w.remaining,
   });
   const w = await write(ctx, batch, tz, p.activity.slice(part.from, part.to), extra.pre, {
     post: (x) => extra.post(counts(x)),
     rebuild: extra.rebuild,
+    budget: extra.budget,
   });
   return counts(w);
 }
@@ -251,25 +284,36 @@ export async function importFile(ctx: Ctx, authed: AuthedBatch, req: Request) {
   const uid = authed.userId;
   const now = ctx.clock.now();
   const limit = perUser(db, BUCKETS.importFile, uid, now);
-  const [, counter, prof, customs] = await authed.read(
+  const [, counter, prof, customs, today] = await authed.read(
     limit.counter,
     repo.profile(db, uid),
     repo.allCustoms(db, uid),
+    repo.importRowsOn(db, importRowsKey(uid), windowStart(now, DAY_SECONDS)),
   );
   limit.check(counter);
   const { file, opts } = await readUpload(req);
   if (file.bytes.length > INLINE_FILE_BYTES) return queueImport(ctx, authed, file.bytes, opts);
   const p = profileOf(prof);
   const prepared = await prepare(ctx, uid, file.bytes, opts, p);
-  const counts = await writePart(
-    ctx,
-    authed,
-    p.timezone,
-    prepared,
-    { from: 0, to: sessionsOf(prepared) },
-    { pre: [], post: () => [], rebuild: true },
-    customs,
-  );
+  let counts: Counts;
+  try {
+    counts = await writePart(
+      ctx,
+      authed,
+      p.timezone,
+      prepared,
+      { from: 0, to: sessionsOf(prepared) },
+      { pre: [], post: () => [], rebuild: true, budget: rowsLeft(today) },
+      customs,
+    );
+  } catch (err) {
+    // Another import of this person's spent the day's rows between the read and the write.
+    if (isCondAbort(err))
+      throw conflict(
+        "Another import is being written. Upload this file again in a minute: sessions already here are skipped.",
+      );
+    throw err;
+  }
   return answer(prepared, counts);
 }
 
@@ -363,6 +407,63 @@ function jobBatch(ctx: Ctx, userId: string): Batch {
   return { userId, read, write: writeAll } as unknown as Batch;
 }
 
+/** Closes an open job and tells its owner, in one write: the `import_done` note goes once per job. */
+function finishJob(
+  ctx: Ctx,
+  job: repo.ImportJobRow,
+  noteId: string,
+  status: "done" | "failed",
+  error: string | null,
+  result: Record<string, unknown> | null,
+  /** New sessions left for another day (IMPORT_MAX_ROWS), which only the inbox note reports once the app stops asking. */
+  waiting = 0,
+): Stmt[] {
+  const now = ctx.clock.now();
+  return [
+    repo.updateFileImportJob(
+      ctx.db,
+      job.id,
+      { status, error, finishedAt: now, counts: { result } as unknown as Record<string, number> },
+      now,
+    ),
+    notify(ctx, {
+      id: noteId,
+      userId: job.userId,
+      kind: "import_done",
+      category: "backup",
+      title: status === "done" ? "Your import is done" : "Your import failed",
+      body:
+        status === "done" && result !== null
+          ? `Imported ${result.imported} of ${result.found} sessions; ${result.duplicates} were already here.${waiting > 0 ? ` ${waitingText(waiting)}` : ""}`
+          : (error ?? "That file could not be imported."),
+      url: "/settings/data",
+      dedupeKey: `import:${job.id}`,
+    }),
+  ];
+}
+
+/**
+ * A `file-import` message that ran out of retries (dead-lettered): a parse or a slice that kept failing, most often
+ * a file too large for the Free plan's CPU limit, which kills the attempt before the handler can fail the job. The
+ * job is failed and its owner told, as the handler would have, so it no longer reads "queued" until housekeeping
+ * deletes it. Sessions already written stay, and get the rebuild the last slice would have asked for.
+ */
+export async function fileImportDeadLettered(ctx: Ctx, jobId: string): Promise<void> {
+  const [jobs] = await runBatch(ctx.db, [repo.fileImportJob(ctx.db, jobId)] as const);
+  const job = jobs[0];
+  if (job === undefined || (job.status !== "queued" && job.status !== "running")) return;
+  const imported = (job.state as unknown as FileJobState).counts.imported;
+  const error =
+    imported > 0
+      ? `Imported ${imported} sessions, then the rest of the file could not be imported. Upload it again to finish: sessions already here are skipped.`
+      : "That file could not be imported. Try a smaller file.";
+  const noteId = uuid7(ctx.clock.now());
+  await runBatch(ctx.db, finishJob(ctx, job, noteId, "failed", error, null));
+  dispatchNotified(ctx, [{ id: noteId }]);
+  await ctx.env.STAGING.delete(stagedImportKeys(job.objectKey));
+  if (imported > 0) await enqueueRebuild(ctx, job.userId);
+}
+
 /**
  * One `file-import` message: the parse (once; the sessions go to R2) or the next `WRITE_SESSIONS` sessions. A failed
  * parse or write the person can act on (a 4xx: unreadable file, too many custom exercises) fails the job with its
@@ -389,27 +490,8 @@ export async function fileImportSlice(ctx: Ctx, jobId: string): Promise<void> {
     status: "done" | "failed",
     error: string | null,
     result: Record<string, unknown> | null,
-  ) => [
-    repo.updateFileImportJob(
-      ctx.db,
-      job.id,
-      { status, error, finishedAt: now, counts: { result } as unknown as Record<string, number> },
-      now,
-    ),
-    notify(ctx, {
-      id: noteId,
-      userId: job.userId,
-      kind: "import_done",
-      category: "backup",
-      title: status === "done" ? "Your import is done" : "Your import failed",
-      body:
-        status === "done" && result !== null
-          ? `Imported ${result.imported} of ${result.found} sessions; ${result.duplicates} were already here.`
-          : (error ?? "That file could not be imported."),
-      url: "/settings/data",
-      dedupeKey: `import:${job.id}`,
-    }),
-  ];
+    waiting = 0,
+  ) => finishJob(ctx, job, noteId, status, error, result, waiting);
   const cleanUp = async () => {
     dispatchNotified(ctx, [{ id: noteId }]);
     await ctx.env.STAGING.delete(stagedImportKeys(job.objectKey));
@@ -420,7 +502,10 @@ export async function fileImportSlice(ctx: Ctx, jobId: string): Promise<void> {
   };
   const userError = (err: unknown) => (err instanceof HttpError && err.status < 500 ? err.message : null);
 
-  const [prof] = await runBatch(ctx.db, [repo.profile(ctx.db, job.userId)] as const);
+  const [prof, today] = await runBatch(ctx.db, [
+    repo.profile(ctx.db, job.userId),
+    repo.importRowsOn(ctx.db, importRowsKey(job.userId), windowStart(now, DAY_SECONDS)),
+  ] as const);
   const p = profileOf(prof);
   if (state.step === "parse") {
     const obj = await ctx.env.STAGING.get(job.objectKey);
@@ -458,6 +543,8 @@ export async function fileImportSlice(ctx: Ctx, jobId: string): Promise<void> {
     duplicates: state.counts.duplicates + c.duplicates,
     sets: state.counts.sets + c.sets,
     newExercises: [...state.counts.newExercises, ...c.newExercises],
+    // A job queued before the cap existed carries no `remaining`.
+    remaining: (state.counts.remaining ?? 0) + c.remaining,
   });
   let counts: Counts;
   try {
@@ -480,14 +567,23 @@ export async function fileImportSlice(ctx: Ctx, jobId: string): Promise<void> {
               { status: "running", offset: to, state: next as unknown as Record<string, unknown> },
               now,
             ),
-            ...(last ? finish("done", null, answer(prepared, plus(c))) : []),
+            ...(last ? finish("done", null, answer(prepared, plus(c)), plus(c).remaining) : []),
           ];
         },
         rebuild: false,
+        // The job's earlier slices are in today's count already.
+        budget: rowsLeft(today),
       },
     );
   } catch (err) {
-    if (isCondAbort(err)) return;
+    if (isCondAbort(err)) {
+      // A copy of this message moved the offset on: nothing to do. Otherwise another import spent today's rows
+      // between the read and the write, and the queue's retry reads them again.
+      const [again] = await runBatch(ctx.db, [repo.fileImportJob(ctx.db, job.id)] as const);
+      if (again[0]?.offset === from && (again[0].status === "queued" || again[0].status === "running"))
+        throw err;
+      return;
+    }
     const message = userError(err);
     if (message === null) throw err;
     return fail(message);
@@ -512,7 +608,7 @@ interface Candidate {
 /** The request's batch, or the consumer's (`jobBatch`): the same `read`/`write` shape. */
 type Batch = Pick<AuthedBatch, "userId" | "read" | "write">;
 
-type Written = { imported: number; duplicates: number; sets: number };
+type Written = { imported: number; duplicates: number; sets: number; remaining: number };
 
 /**
  * Duplicate check and one write for every imported session; then a queued rebuild unless `opts.rebuild` is false.
@@ -524,12 +620,15 @@ async function write(
   tz: string,
   candidates: readonly Candidate[],
   pre: readonly Stmt[],
-  opts: { post?: (w: Written) => Stmt[]; rebuild?: boolean; seenBefore?: boolean } = {},
+  opts: { post?: (w: Written) => Stmt[]; rebuild?: boolean; seenBefore?: boolean; budget: number },
 ): Promise<Written & { importedIds: Set<string> }> {
   const db = ctx.db;
   const uid = authed.userId;
   const now = ctx.clock.now();
-  const out = { imported: 0, duplicates: 0, sets: 0, importedIds: new Set<string>() };
+  const out = { imported: 0, duplicates: 0, sets: 0, remaining: 0, importedIds: new Set<string>() };
+  // Rows today's imports may still spend (IMPORT_MAX_ROWS); once a session does not fit, every later new one waits.
+  let left = opts.budget;
+  let spent = 0;
   // Sessions of this very file already written (an upload retried after its rebuild could not be queued): the
   // rebuild is asked for again, since nothing else would ever fold them into the streak. It is idempotent.
   let seenBefore = opts.seenBefore ?? false;
@@ -570,6 +669,12 @@ async function write(
       out.duplicates++;
       continue;
     }
+    if (out.remaining > 0 || rowsFor(c.sets.length) > left) {
+      out.remaining++;
+      continue;
+    }
+    left -= rowsFor(c.sets.length);
+    spent += rowsFor(c.sets.length);
     const local = localParts(c.startedAt, tz);
     const w: WorkoutRow = {
       ...(old ?? {
@@ -623,6 +728,17 @@ async function write(
   }
   const stmts: Stmt[] = [...pre];
   if (rows.length > 0) {
+    // Today's count, read before this write, still has room for it (a concurrent import may have spent it: the
+    // batch aborts), and moves on with the sessions.
+    const key = importRowsKey(uid);
+    const day = windowStart(now, DAY_SECONDS);
+    stmts.push(
+      abortUnless(
+        db,
+        sql`coalesce((SELECT count FROM rate_counters WHERE key = ${key} AND window_start = ${day}), 0) + ${spent} <= ${IMPORT_MAX_ROWS}`,
+      ),
+      repo.addImportRows(db, key, day, spent),
+    );
     stmts.push(repo.bumpSeq(db, rows.length), ...repo.upsertWorkouts(db, rows, rows.length));
     // A session imported again after it was deleted is live: its trash entry would offer to restore it.
     if (revived.length > 0)
@@ -678,7 +794,7 @@ async function importLifting(
   tz: string,
   sessions: readonly { s: LiftingSession; id: string }[],
   customs: readonly { id: string; name: string }[],
-  extra: { pre: Stmt[]; post: (c: Counts) => Stmt[]; rebuild: boolean },
+  extra: { pre: Stmt[]; post: (c: Counts) => Stmt[]; rebuild: boolean; budget: number },
 ): Promise<Counts> {
   const now = ctx.clock.now();
   const uid = authed.userId;
@@ -701,15 +817,19 @@ async function importLifting(
     resolved.set(name, found);
     return found;
   };
+  // New sessions past the row budget: left before their exercise names are resolved, so they create no customs.
+  let remaining = 0;
   const counts = (w: Written): Counts => ({
     imported: w.imported,
-    duplicates: sessions.length - w.imported,
+    duplicates: sessions.length - w.imported - remaining - w.remaining,
     sets: w.sets,
     newExercises: created.map((c) => c.name),
+    remaining: remaining + w.remaining,
   });
   const db = ctx.db;
   const candidates: Candidate[] = [];
   let seenBefore = false;
+  let left = extra.budget;
   if (sessions.length > 0) {
     const times = sessions.map((x) => x.s.startedAt);
     const [, existing, window] = await authed.read(
@@ -728,6 +848,11 @@ async function importLifting(
       if (old !== undefined && old.userId === uid && old.deletedAt === null && old.source === "import")
         seenBefore = true;
       if (clash || (old !== undefined && (old.deletedAt === null || old.userId !== uid))) continue;
+      if (remaining > 0 || rowsFor(x.s.sets.length) > left) {
+        remaining++;
+        continue;
+      }
+      left -= rowsFor(x.s.sets.length);
       live.push(x.s.startedAt);
       fresh.push(x);
     }
@@ -792,6 +917,7 @@ async function importLifting(
     post: (x) => extra.post(counts(x)),
     rebuild: extra.rebuild,
     seenBefore,
+    budget: extra.budget,
   });
   return counts(w);
 }

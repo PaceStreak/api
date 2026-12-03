@@ -37,6 +37,7 @@ import type { Best, PrEvent } from "./engine/records.ts";
 import { recordLabel, splitKey } from "./engine/records.ts";
 import {
   buildSnapshot,
+  type ChainIn,
   chainViewOf,
   customMap,
   detectRecords,
@@ -177,8 +178,11 @@ type BaseResults = {
 };
 const BASE = 14;
 
+/** A chain as loaded, with what orders it: the main chain is the first by position, then by age. */
+export type LoadedChain = ChainIn & { position: number; createdAt: number };
+
 export interface Loaded {
-  inputs: Omit<SnapshotInputs, "habits" | "records">;
+  inputs: Omit<SnapshotInputs, "habits" | "records" | "chains"> & { chains: LoadedChain[] };
   stored: StoredRecord[];
   achievements: SnapshotInputs["achievements"];
   stats: BaseResults[13][number] | null;

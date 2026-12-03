@@ -3,6 +3,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { CUSTOM_PREFIX, EXERCISE_BY_ID, ROUTINE_TEMPLATE_BY_ID } from "../../catalog/exercises.ts";
 import type { Ctx } from "../../ctx.ts";
 import { type AuthedBatch, abortUnless, isCondAbort, withFold, withFoldPatch } from "../../db/batch.ts";
+import type { Db } from "../../db/client.ts";
 import { customExercises, routines } from "../../db/schema/index.ts";
 import { conflict, HttpError, notFound } from "../../lib/errors.ts";
 import { toWire } from "../../lib/time.ts";
@@ -12,6 +13,11 @@ import type { CustomExerciseInput, RoutineInput } from "./schemas.ts";
 
 export const MAX_CUSTOMS = 300;
 export const MAX_ROUTINES = 100;
+export const ROUTINE_LIMIT = "Routine limit reached";
+
+/** Aborts the batch unless `n` more routines keep `userId` within MAX_ROUTINES (catch it with `isCondAbort`). */
+export const routineRoom = (db: Db, userId: string, n: number) =>
+  abortUnless(db, sql`(SELECT count(*) FROM routines WHERE user_id = ${userId}) + ${n} <= ${MAX_ROUTINES}`);
 
 type CustomRow = typeof customExercises.$inferSelect;
 type RoutineRow = typeof routines.$inferSelect;
@@ -189,10 +195,7 @@ export async function createRoutine(ctx: Ctx, authed: AuthedBatch, body: Routine
   const now = ctx.clock.now();
   try {
     const [, rows] = await authed.write(
-      abortUnless(
-        ctx.db,
-        sql`(SELECT count(*) FROM routines WHERE user_id = ${authed.userId}) < ${MAX_ROUTINES}`,
-      ),
+      routineRoom(ctx.db, authed.userId, 1),
       ctx.db
         .insert(routines)
         .values(
@@ -208,7 +211,7 @@ export async function createRoutine(ctx: Ctx, authed: AuthedBatch, body: Routine
     );
     return routineOut(rows[0] as RoutineRow);
   } catch (err) {
-    if (isCondAbort(err)) throw conflict("Routine limit reached");
+    if (isCondAbort(err)) throw conflict(ROUTINE_LIMIT);
     throw err;
   }
 }
@@ -217,25 +220,31 @@ export async function routineFromTemplate(ctx: Ctx, authed: AuthedBatch, templat
   const t = ROUTINE_TEMPLATE_BY_ID.get(templateId);
   if (t === undefined) throw notFound("No such template");
   const now = ctx.clock.now();
-  const [rows] = await authed.write(
-    ctx.db
-      .insert(routines)
-      .values(
-        withFold(routines, {
-          id: uuid7(now),
-          userId: authed.userId,
-          createdAt: now,
-          updatedAt: now,
-          name: t.name,
-          discipline: t.discipline,
-          notes: t.summary,
-          items: t.items.map((i) => ({ ...i })),
-          position: 0,
-        }),
-      )
-      .returning(),
-  );
-  return routineOut(rows[0] as RoutineRow);
+  try {
+    const [, rows] = await authed.write(
+      routineRoom(ctx.db, authed.userId, 1),
+      ctx.db
+        .insert(routines)
+        .values(
+          withFold(routines, {
+            id: uuid7(now),
+            userId: authed.userId,
+            createdAt: now,
+            updatedAt: now,
+            name: t.name,
+            discipline: t.discipline,
+            notes: t.summary,
+            items: t.items.map((i) => ({ ...i })),
+            position: 0,
+          }),
+        )
+        .returning(),
+    );
+    return routineOut(rows[0] as RoutineRow);
+  } catch (err) {
+    if (isCondAbort(err)) throw conflict(ROUTINE_LIMIT);
+    throw err;
+  }
 }
 
 export async function updateRoutine(ctx: Ctx, authed: AuthedBatch, id: string, body: RoutineInput) {

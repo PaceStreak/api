@@ -99,4 +99,39 @@ describe("week verdicts across settings that move the week", () => {
     // Leaderboards, buddies and groups read the stored projection: it follows the new main chain now, not tomorrow.
     expect(await stored()).toBe(0);
   });
+
+  it("moving another chain to the front moves the stored streak to it at once", async () => {
+    useFixedClock(NOW);
+    const me = await person();
+    await trainOn(me.token, [
+      "2026-10-13",
+      "2026-10-14",
+      "2026-10-15",
+      "2026-10-20",
+      "2026-10-21",
+      "2026-10-22",
+    ]);
+    const created = await api("/v1/chains", {
+      json: { name: "Lifting", disciplines: ["strength"], target: 2 },
+      token: me.token,
+    });
+    expect(created.status).toBe(201);
+    const lifting = ((await created.json()) as Json).id;
+    const stored = async () =>
+      (await testDb().db.select().from(userStats).where(eq(userStats.userId, me.userId)))[0]?.currentStreak;
+    expect(await stored()).toBe(2);
+    const moved = await api(`/v1/chains/${lifting}`, {
+      method: "PATCH",
+      json: { position: -1 },
+      token: me.token,
+    });
+    expect(moved.status, await moved.clone().text()).toBe(200);
+    const chains = (await get(me.token, "/v1/chains")).chains;
+    expect(chains.map((c: Json) => [c.name, c.current])).toEqual([
+      ["Lifting", 0],
+      ["Everything", 2],
+    ]);
+    // The main chain is the first by position; the stored projection follows it in the same write.
+    expect(await stored()).toBe(0);
+  });
 });

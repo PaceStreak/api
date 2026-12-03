@@ -7,14 +7,21 @@ import { describe, expect, it } from "vitest";
 import { EXERCISES } from "../src/catalog/exercises.ts";
 import type { Ctx } from "../src/ctx.ts";
 import { isCondAbort } from "../src/db/batch.ts";
-import { sessions, workouts } from "../src/db/schema/index.ts";
+import { personalRecords, routines, sessions, workouts } from "../src/db/schema/index.ts";
 import { d1Budget } from "../src/lib/plan.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
 import * as game from "../src/modules/game/service.ts";
-import { hrSummary } from "../src/modules/training/importers.ts";
+import { MAX_ROUTINES } from "../src/modules/training/exercises.ts";
+import {
+  hrSummary,
+  inWorkoutRanges,
+  kmSplits,
+  type ParsedSession,
+  parseCsvFile,
+} from "../src/modules/training/importers.ts";
 import { pyIsoUtc, uuid5 } from "../src/modules/training/imports.ts";
 import { matchExercise } from "../src/modules/training/lifting.ts";
-import { MAX_PER_WEEK, MAX_WEEKS } from "../src/modules/training/schemas.ts";
+import { MAX_PER_WEEK, MAX_WEEKS, WorkoutIn } from "../src/modules/training/schemas.ts";
 import * as w from "../src/modules/training/workouts.ts";
 import { authed } from "./fixtures/auth.ts";
 import { authedBatch, testDb } from "./fixtures/db.ts";
@@ -171,6 +178,69 @@ describe("workout writes", () => {
   });
 });
 
+describe("an outbox retry after a write whose recompute failed", () => {
+  async function failingRecompute(p: Awaited<ReturnType<typeof authed>>["user"]) {
+    const ctx = jobCtx();
+    const a = authedBatch(ctx.db, p);
+    const origWrite = a.write.bind(a);
+    let writes = 0;
+    // The second write is the recompute's own batch (records, badges, user_stats); the first, which carries the
+    // workout, has committed. The request dies between them (a lost race on Free, a CPU kill, a D1 error).
+    a.write = (async (...stmts: Parameters<typeof origWrite>) => {
+      if (++writes === 2) throw new Error("the invocation died");
+      return origWrite(...stmts);
+    }) as typeof a.write;
+    return { ctx, a };
+  }
+  const records = async (userId: string) =>
+    (await testDb().db.select().from(personalRecords).where(eq(personalRecords.userId, userId))).map(
+      (r) => r.key,
+    );
+
+  it("recomputes, so the session's records and badges land", async () => {
+    const { user: p } = await authed();
+    const { ctx, a } = await failingRecompute(p);
+    const id = crypto.randomUUID();
+    const now = ctx.clock.now();
+    const put = body(now - 3_600_000, now);
+    await expect(w.putWorkout(ctx, a, id, put)).rejects.toThrow("the invocation died");
+    expect(await records(p.userId)).toEqual([]);
+    const again = jobCtx();
+    const r = await w.putWorkout(again, authedBatch(again.db, p), id, put);
+    expect(r.applied).toBe(false);
+    expect(r.outcome).not.toBeNull();
+    expect(await records(p.userId)).toContain("e1rm:bench-press");
+  });
+
+  it("recomputes for a delete, so a deleted session's record goes", async () => {
+    const { user: p } = await authed();
+    const ctx = jobCtx();
+    const id = crypto.randomUUID();
+    const now = ctx.clock.now();
+    await w.putWorkout(ctx, authedBatch(ctx.db, p), id, body(now - 3_600_000, now - 1000));
+    expect(await records(p.userId)).toContain("e1rm:bench-press");
+    const dying = await failingRecompute(p);
+    await expect(w.deleteWorkout(dying.ctx, dying.a, id, now)).rejects.toThrow("the invocation died");
+    const again = jobCtx();
+    const r = await w.deleteWorkout(again, authedBatch(again.db, p), id, now);
+    expect(r.applied).toBe(false);
+    expect(await records(p.userId)).toEqual([]);
+  });
+
+  it("an older edit arriving late still writes and recomputes nothing", async () => {
+    const { user: p } = await authed();
+    const ctx = jobCtx();
+    const id = crypto.randomUUID();
+    const now = ctx.clock.now();
+    await w.putWorkout(ctx, authedBatch(ctx.db, p), id, body(now - 3_600_000, now));
+    const late = jobCtx();
+    const r = await w.putWorkout(late, authedBatch(late.db, p), id, body(now - 3_600_000, now - 1000));
+    expect(r.applied).toBe(false);
+    expect(r.outcome).toBeNull();
+    expect(late.stats.roundTrips).toBe(1);
+  });
+});
+
 describe("sync on the Free plan's statement budget", () => {
   it("the largest batch the 1 MiB body limit allows (200 sessions, about 15,000 sets) fits one request", async () => {
     const me = await person();
@@ -210,17 +280,82 @@ describe("plans on the Free plan's statement budget", () => {
         day: k % 7,
         discipline: "strength",
         title: `Session ${w}-${k}`,
-        routine: { name: `Routine ${w}-${k}`, items: [{ exercise_id: "back-squat", sets: 3, reps: 5 }] },
+        routine: {
+          name: `Routine ${(w * MAX_PER_WEEK + k) % MAX_ROUTINES}`,
+          items: [{ exercise_id: "back-squat", sets: 3, reps: 5 }],
+        },
       })),
     );
-    // `api()` fails a request over the Free plan's 45 statements: the 364 new routines are one insert.
+    // `api()` fails a request over the Free plan's 45 statements: the 100 new routines are one insert.
     const res = await api("/v1/plans/import", {
       token: me.token,
       json: { format: "pacestreak-plan", version: 1, name: "Everything", weeks },
     });
     expect(res.status, await res.clone().text()).toBeLessThan(300);
     const routines = await api("/v1/routines", { token: me.token });
-    expect(((await routines.json()) as unknown[]).length).toBe(MAX_WEEKS * MAX_PER_WEEK);
+    expect(((await routines.json()) as unknown[]).length).toBe(MAX_ROUTINES);
+  });
+});
+
+describe("the routine limit", () => {
+  async function full() {
+    const me = await person();
+    const now = Date.now();
+    const rows = Array.from({ length: MAX_ROUTINES - 1 }, (_, i) => ({
+      id: uuid7(now + i),
+      userId: me.userId,
+      name: `Mine ${i}`,
+      nameFold: `mine ${i}`,
+      createdAt: now,
+      updatedAt: now,
+    }));
+    // D1 binds at most 100 values a statement.
+    for (let i = 0; i < rows.length; i += 10)
+      await testDb()
+        .db.insert(routines)
+        .values(rows.slice(i, i + 10));
+    return me;
+  }
+  const count = async (userId: string) =>
+    (await testDb().db.select().from(routines).where(eq(routines.userId, userId))).length;
+  const shared = (names: string[]) => ({
+    format: "pacestreak-plan",
+    version: 1,
+    name: "Shared",
+    weeks: [
+      names.map((name, day) => ({
+        day,
+        discipline: "strength",
+        title: name,
+        routine: { name, items: [{ exercise_id: "back-squat", sets: 3, reps: 5 }] },
+      })),
+    ],
+  });
+
+  it("holds for a routine made from a template", async () => {
+    const me = await full();
+    const post = () => api("/v1/routines/from-template/tpl-upper", { method: "POST", token: me.token });
+    expect((await post()).status).toBe(201);
+    const over = await post();
+    expect(over.status, await over.clone().text()).toBe(409);
+    expect(await over.json()).toEqual({ detail: "Routine limit reached" });
+    expect(await count(me.userId)).toBe(MAX_ROUTINES);
+  });
+
+  it("holds for the routines a plan import or a plan template makes, and still lets them reuse one", async () => {
+    const me = await full();
+    const imp = (names: string[]) => api("/v1/plans/import", { json: shared(names), token: me.token });
+    const over = await imp(["New A", "New B"]);
+    expect(over.status, await over.clone().text()).toBe(409);
+    expect(await over.json()).toEqual({ detail: "Routine limit reached" });
+    expect(await count(me.userId)).toBe(MAX_ROUTINES - 1);
+    // A routine the account already has is reused, not made again: no limit applies.
+    expect((await imp(["mine 3", "New A"])).status).toBe(201);
+    expect(await count(me.userId)).toBe(MAX_ROUTINES);
+    expect((await imp(["Mine 4", "new a"])).status).toBe(201);
+    const tpl = await api("/v1/plans", { json: { template_id: "plan-two-a-week" }, token: me.token });
+    expect(tpl.status, await tpl.clone().text()).toBe(409);
+    expect(await count(me.userId)).toBe(MAX_ROUTINES);
   });
 });
 
@@ -238,6 +373,71 @@ describe("import helpers", () => {
     // One sample a second for two days: a long FIT file. `Math.max(...)` over it threw a RangeError (a 500).
     const samples = Array.from({ length: 172_800 }, (_, i) => [i * 1000, 100 + (i % 90)] as const);
     expect(hrSummary(samples)).toEqual([expect.any(Number), 189]);
+  });
+
+  describe("keep an imported session within what the app can save back", () => {
+    // What PUT /v1/workouts/{id} would get when the app sends the stored session back (QuickEdit, "Log again").
+    const saveable = (p: ParsedSession) =>
+      WorkoutIn.safeParse({
+        discipline: p.discipline,
+        started_at: new Date(p.startedAt).toISOString(),
+        client_updated_at: new Date(p.startedAt).toISOString(),
+        duration_sec: p.durationSec,
+        distance_m: p.distanceM,
+        elevation_m: p.elevationM,
+        effort: p.effort,
+        feel: p.feel,
+        avg_hr: p.avgHr,
+        max_hr: p.maxHr,
+        splits: p.splits,
+      }).error?.issues.map((i) => i.path.join("."));
+
+    it("a 600 km ride keeps its first 500 kilometre splits", () => {
+      const splits = kmSplits([
+        [0, 0],
+        [600_000, 20 * 3_600_000],
+      ]);
+      expect(splits).toHaveLength(500);
+      expect(splits.every((x) => x.m === 1000)).toBe(true);
+    });
+
+    it("an elevation from a CSV outside 0..20,000 m is dropped", () => {
+      const csv =
+        "date,duration_min,elevation_m\n2026-05-01 07:00,60,-12\n2026-05-02 07:00,60,25000\n2026-05-03 07:00,60,800\n";
+      const parsed = parseCsvFile(new TextEncoder().encode(csv), "UTC").sessions;
+      expect(parsed.map((x) => x.elevationM)).toEqual([null, null, 800]);
+      for (const x of parsed) expect(saveable(x)).toBeUndefined();
+    });
+
+    it("a device's heart rate outside 30..240 and splits past the limits are dropped", () => {
+      const odd = inWorkoutRanges({
+        startedAt: Date.UTC(2026, 4, 1, 7),
+        offsetMin: 0,
+        discipline: "ride",
+        durationSec: 3600,
+        distanceM: 30_000,
+        elevationM: 20_001,
+        title: null,
+        notes: null,
+        effort: null,
+        feel: null,
+        splits: [
+          { m: 1000, sec: 120 },
+          { m: 1000, sec: 90_000 },
+          { m: 1000, sec: 120 },
+        ],
+        avgHr: 250.7,
+        maxHr: 254,
+        hrSamples: [],
+      });
+      expect(odd).toMatchObject({
+        elevationM: null,
+        avgHr: null,
+        maxHr: null,
+        splits: [{ m: 1000, sec: 120 }],
+      });
+      expect(saveable(odd)).toBeUndefined();
+    });
   });
 
   it("match library names the way the Python matcher did", () => {

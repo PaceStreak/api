@@ -171,6 +171,8 @@ interface Cur {
   revived: boolean;
   newlyDeleted: boolean;
   putApplied: boolean;
+  /** An op the row already carries exactly (an outbox retry): it writes nothing, but its recompute may be owed. */
+  repeated: boolean;
 }
 
 export type OpResult =
@@ -257,6 +259,7 @@ async function load(ctx: Ctx, authed: AuthedBatch, ops: readonly Op[]): Promise<
       revived: false,
       newlyDeleted: false,
       putApplied: false,
+      repeated: false,
     });
     if (mine !== null) {
       out.present[id] = mine.seq;
@@ -327,6 +330,8 @@ function plan(ctx: Ctx, authed: AuthedBatch, l: Loaded, ops: readonly Op[], seqO
       const stale =
         row !== null && (row.clientUpdatedAt > at || (row.deletedAt !== null && row.clientUpdatedAt === at));
       if (row === null || cur.foreign || stale) {
+        if (!cur.foreign && row !== null && row.deletedAt !== null && row.clientUpdatedAt === at)
+          cur.repeated = true;
         out.results.push({ id: o.id, ok: true, applied: false });
         continue;
       }
@@ -359,6 +364,7 @@ function plan(ctx: Ctx, authed: AuthedBatch, l: Loaded, ops: readonly Op[], seqO
     const before = cur.row;
     if (before !== null && before.clientUpdatedAt >= clientAt) {
       // An older edit arriving late (an offline queue flushing after a newer change): keep the newer one.
+      if (before.clientUpdatedAt === clientAt && before.deletedAt === null) cur.repeated = true;
       const snap = { row: before, sets: cur.sets, offset: cur.offset };
       out.results.push({
         id: o.id,
@@ -517,7 +523,7 @@ async function run(
     const l = await load(ctx, authed, ops);
     let base = 0;
     const p = plan(ctx, authed, l, ops, () => base);
-    if (p.applied === 0) return { results: p.results, outcome: null };
+    if (p.applied === 0) return { results: p.results, outcome: await recomputeRepeats(ctx, authed, l, opts) };
     const db = ctx.db;
     const now = ctx.clock.now();
     const uid = authed.userId;
@@ -635,6 +641,39 @@ async function run(
       throw err;
     }
   }
+}
+
+/**
+ * A write commits the workout in one round trip and the records, badges and `user_stats` in the recompute's next.
+ * If the request died between them (a lost race on Free answers 409, or a CPU kill or a D1 error), the outbox sends
+ * the same op again, which the row already carries: nothing is written, so recompute what it touched once more.
+ * Re-detecting records the projection already holds changes nothing and announces nothing.
+ */
+async function recomputeRepeats(
+  ctx: Ctx,
+  authed: AuthedBatch,
+  l: Loaded,
+  opts: { notify: boolean },
+): Promise<Outcome | null> {
+  const again = [...l.state.values()].flatMap((c) =>
+    c.repeated && c.row !== null ? [{ ...c, row: c.row }] : [],
+  );
+  if (again.length === 0) return null;
+  const live = again.filter((c) => c.row.deletedAt === null);
+  const res = await recompute(
+    ctx,
+    authed.userId,
+    {
+      notify: opts.notify,
+      workoutId: live.length === 1 ? (live[0]?.row.id ?? null) : null,
+      scope: {
+        exercises: [...new Set(again.flatMap((c) => c.sets.map((s) => s.exerciseId)))],
+        disciplines: [...new Set(again.map((c) => c.row.discipline))],
+      },
+    },
+    { authed },
+  );
+  return publicOutcome(res);
 }
 
 function single(r: OpResult) {

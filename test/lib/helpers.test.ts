@@ -77,6 +77,7 @@ describe("time", () => {
   it("parses instants with a zone only", () => {
     expect(parseInstant("2026-10-17T09:30:00+05:30")).toBe(Date.UTC(2026, 9, 17, 4, 0));
     expect(parseInstant("2026-10-17T09:30:00.123456Z")).toBe(Date.UTC(2026, 9, 17, 9, 30, 0, 123));
+    expect(parseInstant("2026-10-17T09:30:00.1234567891Z")).toBe(Date.UTC(2026, 9, 17, 9, 30, 0, 123));
     expect(parseInstant("2026-10-17T09:30:00")).toBeNull();
     expect(parseInstant("nope")).toBeNull();
   });

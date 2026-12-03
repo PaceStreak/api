@@ -161,7 +161,12 @@ export async function updateChain(ctx: Ctx, authed: AuthedBatch, id: string, bod
           requirementsHistory,
           updatedAt: now,
         };
-        if (body.position !== null) set.position = body.position;
+        if (body.position !== null) {
+          set.position = body.position;
+          // A new first chain is the new main chain: the projection written with this change must follow it.
+          chain.position = body.position;
+          l.inputs.chains.sort((a, b) => a.position - b.position || a.createdAt - b.createdAt);
+        }
         return [
           ctx.db
             .update(streakChains)

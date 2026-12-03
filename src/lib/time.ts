@@ -42,7 +42,7 @@ export function toWire(ms: number | null): string | null {
 
 /** Parses an ISO-8601 instant (with `Z` or an offset) to ms; null when invalid or without a zone. */
 export function parseInstant(s: string): number | null {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})$/i.test(s)) return null;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i.test(s)) return null;
   const ms = Date.parse(s.replace(/(\.\d{3})\d+/, "$1"));
   return Number.isNaN(ms) ? null : ms;
 }

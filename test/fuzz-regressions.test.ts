@@ -28,4 +28,47 @@ describe("fuzz regressions", () => {
       expect(res.status, await res.clone().text()).toBe(204);
     }
   });
+
+  it("the monthly goal for the calendar's last month is a 200, not a 500", async () => {
+    const me = await person();
+    const got = await api("/v1/me/monthly-goal?month=9999-12", { token: me.token });
+    expect(got.status, await got.clone().text()).toBe(200);
+    expect(await got.json()).toMatchObject({
+      month: "9999-12",
+      goal: null,
+      days_in_month: 31,
+      days_left: 31,
+    });
+    const put = await api("/v1/me/monthly-goal", {
+      method: "PUT",
+      json: { month: "9999-12", days: 5 },
+      token: me.token,
+    });
+    expect(put.status, await put.clone().text()).toBe(200);
+    expect(await put.json()).toMatchObject({ month: "9999-12", goal: 5, days_in_month: 31 });
+  });
+
+  it("an instant with more than nine fraction digits is read, not a 500", async () => {
+    // zod's datetime takes any number of fraction digits; the instant parser took at most nine.
+    const me = await person();
+    const at = new Date(Date.now() - 3_600_000).toISOString().slice(0, 19);
+    const long = `${at}.1234567891Z`;
+    const put = await api(`/v1/workouts/${crypto.randomUUID()}`, {
+      method: "PUT",
+      json: { discipline: "run", started_at: long, duration_sec: 1800, client_updated_at: long },
+      token: me.token,
+    });
+    expect(put.status, await put.clone().text()).toBe(200);
+    expect(await put.json()).toMatchObject({ workout: { started_at: `${at}.123Z` } });
+    const weigh = await api(`/v1/weigh-ins/${crypto.randomUUID()}`, {
+      method: "PUT",
+      json: { weighed_at: long, moment: "waking", weight_kg: 80 },
+      token: me.token,
+    });
+    expect(weigh.status, await weigh.clone().text()).toBe(200);
+    const list = await api(`/v1/workouts?before=${encodeURIComponent(`${at}.99999999999Z`)}`, {
+      token: me.token,
+    });
+    expect(list.status, await list.clone().text()).toBe(200);
+  });
 });

@@ -167,8 +167,8 @@ describe("mailed-code caps", () => {
       return jsonOf<{ detail: string }>(res);
     };
     // Spread over fresh hours so only the daily account cap applies, not the hourly per-address one. The account's
-    // own sign-in code already counted toward it.
-    for (let i = 0; i < BUCKETS.codeMailAccount.limit - 2; i++) {
+    // own sign-in code has a cap of its own and does not count toward it.
+    for (let i = 0; i < BUCKETS.codeMailAccount.limit - 1; i++) {
       useFixedClock(T0 + i * 60_000);
       await ask(i % 2 === 0 ? taken : uniqueEmail("next"));
     }

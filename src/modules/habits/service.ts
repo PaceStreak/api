@@ -748,15 +748,48 @@ export const IMPORT_MAX_YEARS = 10;
 
 const DAYS_SPENT = `${BUCKETS.importHabitDays.limit.toLocaleString("en-US")} days a day is the most an import takes. Import the file again tomorrow for the rest.`;
 
+/** The habit a file's column lands in: a live one, or one the import makes (`habit` set once it is made). */
+interface ImportSlot {
+  key: string;
+  fold: string;
+  kind: HabitRow["kind"];
+  habit: HabitRow | undefined;
+}
+
+/** The kind a column makes when no live habit takes it. */
+const importKind = (p: ImportedHabit): HabitRow["kind"] => p.kind ?? (p.binary ? "check" : "count");
+
+/**
+ * Whether `p`'s days belong in `slot`'s habit, the name matched (any case). A file that names its kinds (PaceStreak's
+ * own export) merges only into the same kind: a quit habit's rows are its slips, and nothing else's. A column
+ * that only marks days done never merges into a quit habit, where every day logged is a slip. Any other column
+ * merges by name alone, as it always did: its amounts are the file's.
+ */
+const takes = (slot: ImportSlot, p: ImportedHabit) =>
+  p.kind !== null ? slot.kind === p.kind : !(p.marksDone && slot.kind === "quit");
+
 /** `budget`: the days this account's imports may still write today (BUCKETS.importHabitDays). */
 function importPlan(st: State, parsed: readonly ImportedHabit[], budget: number) {
   const live = st.habits.filter((h) => h.archivedAt === null);
-  // A file's days are days done; on a quit habit every logged day is a slip, so a column never merges into one
-  // and becomes a habit of its own instead.
-  const byName = new Map(live.filter((h) => h.kind !== "quit").map((h) => [casefold(h.name), h]));
-  // Two columns whose names differ only in case are one habit: the second merges into the first.
-  const fresh = new Set(parsed.map((p) => casefold(p.name)).filter((k) => !byName.has(k)));
-  if (live.length + fresh.size > MAX_HABITS)
+  const slots: ImportSlot[] = live.map((h) => ({
+    key: h.id,
+    fold: casefold(h.name),
+    kind: h.kind,
+    habit: h,
+  }));
+  let made = 0;
+  // Two columns of one name (any case) that would both make a habit are one habit: the second merges into the first.
+  const slotOf = parsed.map((p, column) => {
+    const fold = casefold(p.name);
+    let slot = slots.find((s) => s.fold === fold && takes(s, p));
+    if (slot === undefined) {
+      slot = { key: `+${column}`, fold, kind: importKind(p), habit: undefined };
+      slots.push(slot);
+      made++;
+    }
+    return slot;
+  });
+  if (live.length + made > MAX_HABITS)
     throw conflict(`That would make more than ${MAX_HABITS} habits. Archive some first.`);
   const earliest = addDays(st.today, -IMPORT_MAX_YEARS * 366);
   const known = new Set(st.logs.map((l) => `${l.habitId}|${l.day}`));
@@ -765,8 +798,7 @@ function importPlan(st: State, parsed: readonly ImportedHabit[], budget: number)
   const seen = new Set<string>();
   let tooOld = 0;
   parsed.forEach((p, column) => {
-    const key = casefold(p.name);
-    const existing = byName.get(key);
+    const { key, habit: existing } = slotOf[column] as ImportSlot;
     for (const [day, amount] of p.days) {
       if (day > st.today) continue;
       if (day < earliest) {
@@ -787,8 +819,8 @@ function importPlan(st: State, parsed: readonly ImportedHabit[], budget: number)
   const named = new Set<string>();
   const preview: Preview[] = parsed.map((p, column) => {
     const days = (byColumn[column] ?? []).map(([d]) => d).sort();
-    const key = casefold(p.name);
-    const merge = byName.has(key) || named.has(key);
+    const { key, habit } = slotOf[column] as ImportSlot;
+    const merge = habit !== undefined || named.has(key);
     if (days.length > 0) named.add(key);
     return {
       name: p.name,
@@ -800,7 +832,7 @@ function importPlan(st: State, parsed: readonly ImportedHabit[], budget: number)
   });
   return {
     live,
-    byName,
+    slotOf,
     preview,
     byColumn,
     remaining: candidates.length - chosen.length,
@@ -835,7 +867,7 @@ export async function importHabits(
     return { habits: preview, imported_days: 0, remaining_days: remaining, too_old_days: tooOld };
   }
   return mutate(ctx, authed.userId, authed, false, (st) => {
-    const { live, byName, preview, byColumn, remaining, tooOld } = importPlan(st, parsed, budget);
+    const { live, slotOf, preview, byColumn, remaining, tooOld } = importPlan(st, parsed, budget);
     const stmts: Stmt[] = [];
     const known = new Set(st.logs.map((l) => `${l.habitId}|${l.day}`));
     const fresh: [string, string, string, number][] = [];
@@ -848,23 +880,25 @@ export async function importHabits(
       if (days.length === 0) continue;
       const sorted = days.map(([d]) => d).sort();
       const first = sorted[0] as string;
-      let h = byName.get(casefold(p.name));
+      const slot = slotOf[column] as ImportSlot;
+      let h = slot.habit;
       if (h === undefined) {
         const last = sorted[sorted.length - 1] as string;
-        // Registered below, so a second column of the same name (any case) merges into this habit.
         const weeks = Math.max(1, (daysBetween(first, last) + 1) / 7);
+        const kind = slot.kind;
+        const counted = kind === "count" || kind === "duration";
         h = {
           id: uuid7(now),
           userId: st.userId,
           name: p.name,
           nameFold: "",
           emoji: "✨",
-          category: "other",
-          kind: p.binary ? "check" : "count",
-          unit: null,
-          dailyGoal: p.binary ? null : 1,
-          // How often it was really done, so the streak starts honest.
-          weeklyTarget: Math.min(7, Math.max(1, pyRound(days.length / weeks))),
+          category: kind === "quit" ? "break" : "other",
+          kind,
+          unit: kind === "duration" ? p.unit || "minutes" : counted ? p.unit : null,
+          dailyGoal: counted ? 1 : null,
+          // How often it was really done, so the streak starts honest. A quit habit's days are its slips.
+          weeklyTarget: kind === "quit" ? 7 : Math.min(7, Math.max(1, pyRound(days.length / weeks))),
           timeOfDay: "anytime",
           cue: null,
           why: null,
@@ -883,13 +917,14 @@ export async function importHabits(
         };
         st.habits.push(h);
         created.push(h);
-        byName.set(casefold(p.name), h);
+        // A later column of the same slot merges into this habit.
+        slot.habit = h;
       } else if (first < h.startedOn) {
         h.startedOn = first;
         starts.push({ id: h.id, day: first });
       }
       // A column that only marks days done fills the day's goal of a count or duration habit it merges into.
-      const goal = p.binary && h.kind !== "check" ? (h.dailyGoal ?? 1) : 0;
+      const goal = p.marksDone && (h.kind === "count" || h.kind === "duration") ? (h.dailyGoal ?? 1) : 0;
       for (const [day, done] of days) {
         if (known.has(`${h.id}|${day}`)) continue;
         known.add(`${h.id}|${day}`);
@@ -908,6 +943,8 @@ export async function importHabits(
               id: c.id,
               name: c.name,
               kind: c.kind,
+              category: c.category,
+              unit: c.unit,
               dailyGoal: c.dailyGoal,
               weeklyTarget: c.weeklyTarget,
               startedOn: c.startedOn,

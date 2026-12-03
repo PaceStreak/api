@@ -6,9 +6,13 @@
  *   export zip) uses 2 for "done by hand", 1 "implied", 0 "not done", -1 "unknown"; only 2 counts. Any other wide
  *   file counts a positive number as done and keeps it as the amount.
  * - Long: one row per habit per day with a date and a habit-name column; a value column, if present, is the amount.
+ *   PaceStreak's own `habit_days.csv` is one, with a `kind` column that keeps each habit's kind (a quit habit's
+ *   rows are its slips) and a `unit`.
  *
  * Only ISO dates are read: 03/04/2026 means a different day in different countries.
  */
+
+import { HABIT_KINDS } from "../../db/schema/habits.ts";
 import { bytesToBinary, FormatError, tryDecodeUtf8 } from "../../heavy/bytes.ts";
 import { parseCsvText } from "../../heavy/csv.ts";
 import { listZip, readZipEntry } from "../../heavy/zip.ts";
@@ -20,6 +24,10 @@ const ISO = /^(\d{4})[-/](\d{2})[-/](\d{2})/;
 const DATE_COLUMNS = ["date", "day", "entry_date", "completed_at", "completion_date", "timestamp", "time"];
 const NAME_COLUMNS = ["habit", "habit_name", "name", "title", "task", "task_title", "habit name"];
 const VALUE_COLUMNS = ["value", "amount", "count", "quantity", "duration", "minutes", "progress"];
+const KIND_COLUMNS = ["kind"];
+const UNIT_COLUMNS = ["unit"];
+type HabitKind = (typeof HABIT_KINDS)[number];
+const KINDS: ReadonlySet<string> = new Set(HABIT_KINDS);
 /**
  * Most a day holds, as on every other write (DayIn, AddIn, addToDay): above it an add lowered the day, and a long
  * file's rows summing past the largest double wrote null and failed the whole import.
@@ -35,6 +43,15 @@ export interface ImportedHabit {
   days: Map<string, number>;
   /** Every amount a plain tick, so it becomes a check habit. */
   binary: boolean;
+  /**
+   * The file only marks days done (Loop's checkmarks, or a long file with no value column), so a day is never a
+   * slip and fills the day's goal. A file that records amounts may mean them, 1s included: false.
+   */
+  marksDone: boolean;
+  /** The habit's kind, where the file names it (PaceStreak's own export); it then merges only into that kind. */
+  kind: HabitKind | null;
+  /** The file's unit for the habit, if it names one. */
+  unit: string | null;
 }
 
 /** Python `str.casefold()` for the cases that matter in habit names. */
@@ -225,7 +242,16 @@ function memo<T>(fn: (text: string) => T): (text: string) => T {
   };
 }
 
-function long(rows: readonly string[][], dCol: number, nCol: number, vCol: number | null): ImportedHabit[] {
+interface LongColumns {
+  date: number;
+  name: number;
+  value: number | null;
+  kind: number | null;
+  unit: number | null;
+}
+
+function long(rows: readonly string[][], cols: LongColumns): ImportedHabit[] {
+  const { date: dCol, name: nCol, value: vCol, kind: kCol, unit: uCol } = cols;
   const habits = new Map<string, ImportedHabit>();
   // Rows come grouped by day, so the date text is usually the one just read.
   let lastText: string | null = null;
@@ -238,6 +264,10 @@ function long(rows: readonly string[][], dCol: number, nCol: number, vCol: numbe
     return lastDay;
   };
   const keyOf = memo(casefold);
+  const kindOf = memo((text) => {
+    const k = text.trim().toLowerCase();
+    return KINDS.has(k) ? (k as HabitKind) : null;
+  });
   for (const row of rows) {
     if (Math.max(dCol, nCol) >= row.length) continue;
     const day = dateOf(row[dCol] as string);
@@ -249,12 +279,16 @@ function long(rows: readonly string[][], dCol: number, nCol: number, vCol: numbe
       if (value === null || value <= 0) continue;
       amount = value;
     }
-    const key = keyOf(name);
+    const kind = kCol !== null && kCol < row.length ? kindOf(row[kCol] as string) : null;
+    // Two habits of one name and different kinds (a quit habit and a check one) stay two.
+    const key = kind === null ? keyOf(name) : `${keyOf(name)}\u0000${kind}`;
     let h = habits.get(key);
     if (h === undefined) {
-      h = { name, days: new Map(), binary: true };
+      h = { name, days: new Map(), binary: true, marksDone: vCol === null, kind, unit: null };
       habits.set(key, h);
     }
+    if (h.unit === null && uCol !== null && uCol < row.length)
+      h.unit = cpSlice((row[uCol] as string).trim(), 20) || null;
     h.days.set(day, Math.min(MAX_AMOUNT, (h.days.get(day) ?? 0) + amount));
   }
   for (const h of habits.values()) h.binary = [...h.days.values()].every((v) => v === 1);
@@ -285,7 +319,14 @@ function wide(rows: readonly string[][], header: readonly string[], dCol: number
       else if (allLoop && value !== -1 && value !== 0 && value !== 1 && value !== 3) allLoop = false;
     }
     const loopStyle = hasTwo && allLoop;
-    const habit: ImportedHabit = { name: cpSlice(name.trim(), 60), days: new Map(), binary: true };
+    const habit: ImportedHabit = {
+      name: cpSlice(name.trim(), 60),
+      days: new Map(),
+      binary: true,
+      marksDone: loopStyle,
+      kind: null,
+      unit: null,
+    };
     for (let k = 0; k < values.length; k++) {
       const day = valueDays[k] as string;
       const value = values[k] as number;
@@ -318,7 +359,15 @@ export function parse(filename: string, data: Uint8Array): ImportedHabit[] {
     throw new HabitImportError("Dates must be written year first, like 2026-09-30");
   const nCol = findColumn(header, NAME_COLUMNS);
   const habits = (
-    nCol !== null ? long(body, dCol, nCol, findColumn(header, VALUE_COLUMNS)) : wide(body, header, dCol)
+    nCol !== null
+      ? long(body, {
+          date: dCol,
+          name: nCol,
+          value: findColumn(header, VALUE_COLUMNS),
+          kind: findColumn(header, KIND_COLUMNS),
+          unit: findColumn(header, UNIT_COLUMNS),
+        })
+      : wide(body, header, dCol)
   ).filter((h) => h.days.size > 0);
   if (habits.length === 0) throw new HabitImportError("Nothing in that file was marked done");
   if (habits.length > MAX_FILE_HABITS)

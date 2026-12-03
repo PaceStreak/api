@@ -3,6 +3,7 @@
  * before its fix.
  */
 import { eq, sql } from "drizzle-orm";
+import { unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { challenges, rateCounters } from "../src/db/schema/index.ts";
 import { addDays } from "../src/lib/time.ts";
@@ -83,6 +84,68 @@ describe("a habit import", () => {
     const after = await ok(await api(`/v1/habits/${water.id}`, { token }));
     expect(after.days.map((d: Json) => d.amount)).toEqual([8, 8, 8]);
     expect(after.weeks.reduce((n: number, w: Json) => n + w.days, 0)).toBe(3);
+  });
+
+  // PaceStreak's own habit_days.csv: real amounts, and a quit habit's rows are its slips.
+  it("reads PaceStreak's own habit export back as it was written", async () => {
+    const day = (n: number) => addDays(today(), -n);
+    // By name: the export lists its habits in its own order.
+    const sorted = (xs: Json[]) => [...xs].sort((x, y) => (x.name < y.name ? -1 : 1));
+    const habits = async (token: string) => sorted((await ok(await api("/v1/habits", { token }))) as Json[]);
+    const a = await person();
+    const water = await ok(
+      await post(a.token, "/v1/habits", { name: "Water", kind: "count", daily_goal: 8, weekly_target: 7 }),
+    );
+    const quit = await ok(await post(a.token, "/v1/habits", { name: "No alcohol", kind: "quit" }));
+    const read = await ok(await post(a.token, "/v1/habits", { name: "Read" }));
+    for (const n of [1, 2, 3])
+      await ok(await call(a.token, "PUT", `/v1/habits/${water.id}/days/${day(n)}`, { amount: 1 }));
+    for (const n of [2, 4])
+      await ok(await call(a.token, "PUT", `/v1/habits/${quit.id}/days/${day(n)}`, { amount: 1 }));
+    await ok(await call(a.token, "PUT", `/v1/habits/${read.id}/days/${day(1)}`, { amount: 1 }));
+    const res = await api("/v1/me/export?format=csv", { token: a.token });
+    expect(res.status).toBe(200);
+    const csv = new TextDecoder().decode(
+      unzipSync(new Uint8Array(await res.arrayBuffer()))["habit_days.csv"],
+    );
+    expect(csv.split(/\r?\n/)[0]).toBe("habit,kind,unit,date,amount,note");
+    const before = await ok(await api(`/v1/habits/${quit.id}`, { token: a.token }));
+
+    // Into an account that already has the habits: each merges into its own kind, amounts as they were.
+    const b = await person();
+    const bWater = await ok(
+      await post(b.token, "/v1/habits", { name: "Water", kind: "count", daily_goal: 8, weekly_target: 7 }),
+    );
+    const bQuit = await ok(await post(b.token, "/v1/habits", { name: "No alcohol", kind: "quit" }));
+    const preview = await ok(await importHabits(b.token, csv, true));
+    expect(sorted(preview.habits)).toMatchObject([
+      { name: "No alcohol", days: 2, merge: true },
+      { name: "Read", days: 1, merge: false },
+      { name: "Water", days: 3, merge: true },
+    ]);
+    expect((await ok(await importHabits(b.token, csv))).imported_days).toBe(6);
+    const merged = await ok(await api(`/v1/habits/${bWater.id}`, { token: b.token }));
+    expect(merged.days.map((d: Json) => d.amount)).toEqual([1, 1, 1]);
+    const slips = await ok(await api(`/v1/habits/${bQuit.id}`, { token: b.token }));
+    expect([slips.last_slip, slips.started_on]).toEqual([before.last_slip, before.started_on]);
+    expect((await habits(b.token)).map((h) => [h.name, h.kind])).toEqual([
+      ["No alcohol", "quit"],
+      ["Read", "check"],
+      ["Water", "count"],
+    ]);
+
+    // Into an empty account: each habit is made with its kind.
+    const c = await person();
+    expect((await ok(await importHabits(c.token, csv))).imported_days).toBe(6);
+    const made = await habits(c.token);
+    expect(made.map((h) => [h.name, h.kind])).toEqual([
+      ["No alcohol", "quit"],
+      ["Read", "check"],
+      ["Water", "count"],
+    ]);
+    expect([made[1]?.total, made[2]?.total]).toEqual([1, 3]);
+    const cQuit = await ok(await api(`/v1/habits/${made[0]?.id}`, { token: c.token }));
+    expect(cQuit.last_slip).toBe(before.last_slip);
   });
 });
 

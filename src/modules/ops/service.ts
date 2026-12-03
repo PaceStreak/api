@@ -69,10 +69,14 @@ const LINE_BREAK = new RegExp(
   `\\r\\n|[${["\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"].join("")}]`,
 );
 
-/** Same bug, same row: the message plus the stack's second line (its first frame), Python `fingerprint`. */
+/**
+ * Same bug, same row: the message plus the stack's second line (its first frame), Python `fingerprint`, prefixed
+ * `client|` like the other sources' (`server|`, `job|`, `dlq|`). Without it an anonymous report could send a
+ * server error's fingerprint input as its message and take that group first, and the 500 was never recorded.
+ */
 export function fingerprint(message: string, stack: string | null): Promise<string> {
   const first = (stack ?? "").trim().split(LINE_BREAK)[1] ?? "";
-  return sha256Hex(`${message}|${first}`);
+  return sha256Hex(`client|${message}|${first}`);
 }
 
 /**

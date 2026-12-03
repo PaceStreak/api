@@ -4,9 +4,10 @@
  */
 import { eq, like } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { auditLog, profiles, rateCounters } from "../src/db/schema/index.ts";
+import { auditLog, clientErrors, profiles, rateCounters } from "../src/db/schema/index.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
 import { mergeSlice } from "../src/modules/admin/service.ts";
+import { recordFailures } from "../src/modules/ops/service.ts";
 import { Client, PASSWORD, register, sent, signup } from "./fixtures/auth.ts";
 import { useFixedClock } from "./fixtures/clock.ts";
 import { testDb } from "./fixtures/db.ts";
@@ -121,5 +122,29 @@ describe("the calendar feed and made-up tokens", () => {
     }
     expect(limited?.status).toBe(429);
     expect(await limited?.json()).toEqual({ error: "Rate limit exceeded: 30 per 1 minute" });
+  });
+});
+
+describe("crash groups", () => {
+  it("a client report cannot take a server error's group", async () => {
+    // Route patterns are public and the scrubber's output is predictable, so a client can send the server's
+    // fingerprint input as its message and the stack's second line.
+    const where = "POST /v1/workouts/import";
+    const res = await api("/v1/client-errors", {
+      method: "POST",
+      json: {
+        message: `server|${where}|TypeError`,
+        stack: "x\nCannot read properties of undefined (reading '...')",
+      },
+    });
+    expect(await jsonOf<Json>(res)).toEqual({ received: true });
+    await recordFailures(jobCtx(), [
+      { source: "server", where, err: new TypeError("Cannot read properties of undefined (reading 'id')") },
+    ]);
+    const rows = await db.select().from(clientErrors).where(eq(clientErrors.path, where));
+    expect(rows.map((r) => r.source)).toEqual(["server"]);
+    expect(rows[0]?.message).toBe(
+      "Server error: TypeError: Cannot read properties of undefined (reading '...')",
+    );
   });
 });

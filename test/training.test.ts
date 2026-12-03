@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { EXERCISES } from "../src/catalog/exercises.ts";
 import type { Ctx } from "../src/ctx.ts";
 import { isCondAbort } from "../src/db/batch.ts";
-import { routines, sessions, workouts } from "../src/db/schema/index.ts";
+import { personalRecords, routines, sessions, workouts } from "../src/db/schema/index.ts";
 import { d1Budget } from "../src/lib/plan.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
 import * as game from "../src/modules/game/service.ts";
@@ -169,6 +169,69 @@ describe("workout writes", () => {
     // The abort itself, which the error boundary answers with 409 "saved twice at once"; no second attempt.
     expect(isCondAbort(err)).toBe(true);
     expect(reads).toBe(1);
+  });
+});
+
+describe("an outbox retry after a write whose recompute failed", () => {
+  async function failingRecompute(p: Awaited<ReturnType<typeof authed>>["user"]) {
+    const ctx = jobCtx();
+    const a = authedBatch(ctx.db, p);
+    const origWrite = a.write.bind(a);
+    let writes = 0;
+    // The second write is the recompute's own batch (records, badges, user_stats); the first, which carries the
+    // workout, has committed. The request dies between them (a lost race on Free, a CPU kill, a D1 error).
+    a.write = (async (...stmts: Parameters<typeof origWrite>) => {
+      if (++writes === 2) throw new Error("the invocation died");
+      return origWrite(...stmts);
+    }) as typeof a.write;
+    return { ctx, a };
+  }
+  const records = async (userId: string) =>
+    (await testDb().db.select().from(personalRecords).where(eq(personalRecords.userId, userId))).map(
+      (r) => r.key,
+    );
+
+  it("recomputes, so the session's records and badges land", async () => {
+    const { user: p } = await authed();
+    const { ctx, a } = await failingRecompute(p);
+    const id = crypto.randomUUID();
+    const now = ctx.clock.now();
+    const put = body(now - 3_600_000, now);
+    await expect(w.putWorkout(ctx, a, id, put)).rejects.toThrow("the invocation died");
+    expect(await records(p.userId)).toEqual([]);
+    const again = jobCtx();
+    const r = await w.putWorkout(again, authedBatch(again.db, p), id, put);
+    expect(r.applied).toBe(false);
+    expect(r.outcome).not.toBeNull();
+    expect(await records(p.userId)).toContain("e1rm:bench-press");
+  });
+
+  it("recomputes for a delete, so a deleted session's record goes", async () => {
+    const { user: p } = await authed();
+    const ctx = jobCtx();
+    const id = crypto.randomUUID();
+    const now = ctx.clock.now();
+    await w.putWorkout(ctx, authedBatch(ctx.db, p), id, body(now - 3_600_000, now - 1000));
+    expect(await records(p.userId)).toContain("e1rm:bench-press");
+    const dying = await failingRecompute(p);
+    await expect(w.deleteWorkout(dying.ctx, dying.a, id, now)).rejects.toThrow("the invocation died");
+    const again = jobCtx();
+    const r = await w.deleteWorkout(again, authedBatch(again.db, p), id, now);
+    expect(r.applied).toBe(false);
+    expect(await records(p.userId)).toEqual([]);
+  });
+
+  it("an older edit arriving late still writes and recomputes nothing", async () => {
+    const { user: p } = await authed();
+    const ctx = jobCtx();
+    const id = crypto.randomUUID();
+    const now = ctx.clock.now();
+    await w.putWorkout(ctx, authedBatch(ctx.db, p), id, body(now - 3_600_000, now));
+    const late = jobCtx();
+    const r = await w.putWorkout(late, authedBatch(late.db, p), id, body(now - 3_600_000, now - 1000));
+    expect(r.applied).toBe(false);
+    expect(r.outcome).toBeNull();
+    expect(late.stats.roundTrips).toBe(1);
   });
 });
 

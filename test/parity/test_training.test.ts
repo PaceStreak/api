@@ -55,8 +55,13 @@ describe("test_training", () => {
     expect(data.outcome.total_xp).toBeGreaterThan(0);
     expect(data.outcome.new_achievements.some((a: Json) => a.id === "first_session")).toBe(true);
     const again = await put(me.token, wid, body);
-    expectRoundTrips(again, 1);
-    expect(((await jsonOf(again)) as Json).applied).toBe(false);
+    // Nothing is written, but the replay recomputes (read, then write) in case the first request died before its
+    // recompute landed; this one did, so nothing is new.
+    expectRoundTrips(again, 3);
+    const replay: Json = await jsonOf(again);
+    expect(replay.applied).toBe(false);
+    expect(replay.outcome.xp_gained).toBe(0);
+    expect(replay.outcome.new_achievements).toEqual([]);
     const listed = await get(me.token, "/v1/workouts");
     expect(listed).toHaveLength(1);
     expect(listed[0].sets).toHaveLength(2);

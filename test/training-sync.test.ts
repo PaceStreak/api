@@ -29,7 +29,11 @@ describe("the workouts change feed", () => {
     const before: Json = await get(me.token, "/v1/workouts/changes?since=0");
     const again: Json = await jsonOf(await api("/v1/workouts/batch", { json: { ops }, token: me.token }));
     expect(again.results[0]).toEqual({ id, ok: true, applied: false });
-    expect(again.outcome).toBeNull();
+    // The retry recomputes in case the first response was lost before its recompute landed; this one did, so
+    // nothing is new.
+    expect(again.outcome.xp_gained).toBe(0);
+    expect(again.outcome.new_records).toEqual([]);
+    expect(again.outcome.new_achievements).toEqual([]);
     const after: Json = await get(me.token, "/v1/workouts/changes?since=0");
     // The tombstone is untouched: no new seq for every device to fetch, and the deletion keeps its time.
     expect(after.workouts[0].seq).toBe(before.workouts[0].seq);

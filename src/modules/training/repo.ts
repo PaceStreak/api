@@ -32,6 +32,7 @@ import {
   monthlyGoals,
   personalRecords,
   profiles,
+  rateCounters,
   readiness,
   restDays,
   routines,
@@ -471,6 +472,29 @@ export const updateFileImportJob = (
     .update(importJobs)
     .set({ ...values, updatedAt: now })
     .where(and(eq(importJobs.id, id), sql`${importJobs.status} IN ('queued', 'running')`));
+
+/**
+ * D1 rows the account's workout file imports wrote in the UTC day starting `day`: a `rate_counters` row under `key`
+ * (`IMPORT_MAX_ROWS`). No row, or one for an earlier day, is none.
+ */
+export const importRowsOn = (db: Db, key: string, day: number) =>
+  db
+    .select({ count: rateCounters.count })
+    .from(rateCounters)
+    .where(and(eq(rateCounters.key, key), eq(rateCounters.windowStart, day)));
+
+/** Adds `rows` to the day's count, starting it again when the row is from an earlier day. */
+export const addImportRows = (db: Db, key: string, day: number, rows: number) =>
+  db
+    .insert(rateCounters)
+    .values({ key, windowStart: day, count: rows })
+    .onConflictDoUpdate({
+      target: rateCounters.key,
+      set: {
+        count: sql`CASE WHEN ${rateCounters.windowStart} = excluded.window_start THEN ${rateCounters.count} + excluded.count ELSE excluded.count END`,
+        windowStart: sql`excluded.window_start`,
+      },
+    });
 
 export const CUSTOM_COLS = [
   "id",
@@ -921,6 +945,8 @@ const cases: Case[] = [
   { name: "training.fileImportJob", build: (db) => fileImportJob(db, "j") },
   { name: "training.fileImportJobOf", build: (db) => fileImportJob(db, "j", "u") },
   { name: "training.updateFileImportJob", build: (db) => updateFileImportJob(db, "j", { offset: 1 }, 0) },
+  { name: "training.importRowsOn", build: (db) => importRowsOn(db, "k", 0) },
+  { name: "training.addImportRows", build: (db) => addImportRows(db, "k", 0, 1) },
 ];
 
 /** Raw statements (`db.all`, `db.run`) are planned through their SQL. */

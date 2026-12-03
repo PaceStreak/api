@@ -12,6 +12,7 @@ import {
   importJobs,
   notifications,
   profiles,
+  rateCounters,
   workoutSets,
   workouts,
 } from "../src/db/schema/index.ts";
@@ -24,10 +25,12 @@ import {
   IMPORT_MAX_ROWS,
   INLINE_FILE_BYTES,
   importFile,
+  importRowsKey,
   importStatus,
   ROWS_PER_SESSION,
   ROWS_PER_SET,
   WRITE_SESSIONS,
+  waitingText,
 } from "../src/modules/training/imports.ts";
 import { registerConsumers as registerTrainingConsumers } from "../src/modules/training/service.ts";
 import { authedBatch, seedUser, testDb } from "./fixtures/db.ts";
@@ -343,7 +346,7 @@ describe("queued workout file imports", () => {
     expect(customs).toHaveLength(3);
   }, 120_000);
 
-  it("one upload writes at most IMPORT_MAX_ROWS rows; the same file again continues where it stopped", async () => {
+  it("imports write at most IMPORT_MAX_ROWS rows a day; the same file again the next day continues", async () => {
     const { db } = testDb();
     const user = await seedUser(db);
     // 300 sessions of 20 sets: 6,000 sets, about 26,000 D1 rows, more than a quarter of the account's day on Free.
@@ -366,21 +369,97 @@ describe("queued workout file imports", () => {
     };
     const sets = async () =>
       (await db.select().from(workoutSets).where(eq(workoutSets.userId, user.userId))).length;
+    const notes = async () =>
+      (
+        await db
+          .select({ body: notifications.body })
+          .from(notifications)
+          .where(and(eq(notifications.userId, user.userId), eq(notifications.kind, "import_done")))
+          .orderBy(notifications.id)
+      ).map((n) => n.body);
 
     const first = await result();
     expect(first).toMatchObject({ found: total, imported: fits, duplicates: 0, sets: fits * 20 });
-    expect((first.problems as string[])[0]).toBe(
-      `This file is large: ${total - fits} more sessions are waiting. Upload the same file again to import them.`,
-    );
+    expect((first.problems as string[])[0]).toBe(waitingText(total - fits));
+    expect(waitingText(total - fits)).toContain("again tomorrow");
     expect(fits * perSession).toBeLessThanOrEqual(IMPORT_MAX_ROWS);
     expect(await sets()).toBe(fits * 20);
+    // The app stops asking after two minutes; the inbox note alone tells the person the rest is waiting.
+    expect(await notes()).toEqual([
+      `Imported ${fits} of ${total} sessions; 0 were already here. ${waitingText(total - fits)}`,
+    ]);
 
-    const second = await result();
-    expect(second).toMatchObject({ found: total, imported: total - fits, duplicates: fits, problems: [] });
+    // The same day, uploading the file again (as many times as the hourly limit allows) writes nothing more.
+    const again = await result();
+    expect(again).toMatchObject({ found: total, imported: 0, duplicates: fits, sets: 0 });
+    expect((again.problems as string[])[0]).toBe(waitingText(total - fits));
+    expect(await sets()).toBe(fits * 20);
+    const [today] = await db
+      .select()
+      .from(rateCounters)
+      .where(eq(rateCounters.key, importRowsKey(user.userId)));
+    expect(today?.count).toBe(fits * perSession);
+
+    // The next UTC day, the same file continues where it stopped.
+    await db
+      .update(rateCounters)
+      .set({ windowStart: (today?.windowStart ?? 0) - DAY })
+      .where(eq(rateCounters.key, importRowsKey(user.userId)));
+    const next = await result();
+    expect(next).toMatchObject({ found: total, imported: total - fits, duplicates: fits, problems: [] });
     expect(await sets()).toBe(total * 20);
+    expect((await notes())[2]).toBe(
+      `Imported ${total - fits} of ${total} sessions; ${fits} were already here.`,
+    );
     const customs = await db.select().from(customExercises).where(eq(customExercises.userId, user.userId));
     expect(customs).toHaveLength(3);
-  }, 120_000);
+  }, 180_000);
+
+  it("an inline upload writes what fits in the day's import rows and says the rest waits", async () => {
+    const { db } = testDb();
+    const user = await seedUser(db);
+    const ctx = queuedCtx(recordingQueue());
+    const day = Date.now() - (Date.now() % DAY);
+    await db.insert(rateCounters).values({
+      key: importRowsKey(user.userId),
+      windowStart: day,
+      count: IMPORT_MAX_ROWS - ROWS_PER_SESSION,
+    });
+    const res = (await importFile(
+      ctx,
+      authedBatch(ctx.db, user),
+      request("runs.csv", activityCsv(3)),
+    )) as Json;
+    expect(res).toMatchObject({ found: 3, imported: 1, duplicates: 0 });
+    expect((res.problems as string[])[0]).toBe(waitingText(2));
+    expect(waitingText(1)).toContain("1 more session is waiting");
+    const [row] = await db
+      .select()
+      .from(rateCounters)
+      .where(eq(rateCounters.key, importRowsKey(user.userId)));
+    expect(row?.count).toBe(IMPORT_MAX_ROWS);
+  });
+
+  it("an inline upload whose day's rows another import spent first writes nothing and answers 409", async () => {
+    const { db } = testDb();
+    const user = await seedUser(db);
+    const ctx = queuedCtx(recordingQueue());
+    const authed = authedBatch(ctx.db, user);
+    const write = authed.write.bind(authed);
+    // Between this upload's read and its write, another one spends the day.
+    authed.write = (async (...stmts: Parameters<typeof write>) => {
+      await db.insert(rateCounters).values({
+        key: importRowsKey(user.userId),
+        windowStart: Date.now() - (Date.now() % DAY),
+        count: IMPORT_MAX_ROWS,
+      });
+      return write(...stmts);
+    }) as typeof authed.write;
+    await expect(importFile(ctx, authed, request("runs.csv", activityCsv(3)))).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(await db.select().from(workouts).where(eq(workouts.userId, user.userId))).toHaveLength(0);
+  });
 
   it("an unreadable large file fails the job with the inline route's message", async () => {
     const { db } = testDb();

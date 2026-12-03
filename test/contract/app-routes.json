@@ -1,6 +1,6 @@
 {
   "DELETE /v1/admin/client-errors/:param": [
-    "src/routes/Admin.tsx:478"
+    "src/routes/Admin.tsx:480"
   ],
   "DELETE /v1/auth/sessions/:param": [
     "src/routes/settings/Security.tsx:228"
@@ -12,16 +12,16 @@
     "src/routes/settings/Security.tsx:217"
   ],
   "DELETE /v1/body-metrics/:param": [
-    "src/routes/progress/Body.tsx:128"
+    "src/routes/progress/Body.tsx:136"
   ],
   "DELETE /v1/body-photos/:param": [
-    "src/lib/photos.ts:185"
+    "src/lib/photos.ts:207"
   ],
   "DELETE /v1/chains/:param": [
     "src/routes/settings/Training.tsx:158"
   ],
   "DELETE /v1/challenges/:param": [
-    "src/routes/social/ChallengeDetail.tsx:163"
+    "src/routes/social/ChallengeDetail.tsx:164"
   ],
   "DELETE /v1/comments/:param": [
     "src/routes/social/EventDetail.tsx:51"
@@ -36,13 +36,13 @@
     "src/routes/settings/GearSettings.tsx:75"
   ],
   "DELETE /v1/groups/:param": [
-    "src/routes/social/GroupDetail.tsx:113"
+    "src/routes/social/GroupDetail.tsx:119"
   ],
   "DELETE /v1/groups/:param/announcements/:param": [
-    "src/routes/social/GroupDetail.tsx:535"
+    "src/routes/social/GroupDetail.tsx:541"
   ],
   "DELETE /v1/groups/:param/members/:param": [
-    "src/routes/social/GroupDetail.tsx:362"
+    "src/routes/social/GroupDetail.tsx:368"
   ],
   "DELETE /v1/gyms/:param": [
     "src/routes/settings/GymSettings.tsx:63"
@@ -54,7 +54,7 @@
     "src/routes/habits/HabitDetail.tsx:106"
   ],
   "DELETE /v1/habits/:param/snooze": [
-    "src/routes/habits/HabitDetail.tsx:455"
+    "src/routes/habits/HabitDetail.tsx:457"
   ],
   "DELETE /v1/me/calendar": [
     "src/routes/settings/ActivityImport.tsx:149"
@@ -69,16 +69,16 @@
     "src/routes/progress/Food.tsx:75"
   ],
   "DELETE /v1/nutrition/foods/:param": [
-    "src/routes/progress/Food.tsx:599"
+    "src/routes/progress/Food.tsx:601"
   ],
   "DELETE /v1/nutrition/recipes/:param": [
-    "src/routes/progress/Food.tsx:654"
+    "src/routes/progress/Food.tsx:659"
   ],
   "DELETE /v1/pauses/:param": [
     "src/routes/settings/PauseSection.tsx:88"
   ],
   "DELETE /v1/people/:param/block": [
-    "src/routes/settings/Privacy.tsx:59",
+    "src/routes/settings/Privacy.tsx:60",
     "src/routes/social/Profile.tsx:59"
   ],
   "DELETE /v1/people/:param/follow": [
@@ -88,34 +88,34 @@
     "src/routes/social/Profile.tsx:80"
   ],
   "DELETE /v1/plans/:param": [
-    "src/routes/plans/PlanDetail.tsx:243"
+    "src/routes/plans/PlanDetail.tsx:245"
   ],
   "DELETE /v1/routines/:param": [
-    "src/routes/library/RoutineEditor.tsx:68"
+    "src/routes/library/RoutineEditor.tsx:88"
   ],
   "DELETE /v1/trash": [
-    "src/routes/Trash.tsx:51"
+    "src/routes/Trash.tsx:59"
   ],
   "DELETE /v1/trash/:param": [
-    "src/routes/Trash.tsx:41"
+    "src/routes/Trash.tsx:42"
   ],
   "DELETE /v1/weigh-ins/:param": [
-    "src/routes/progress/Body.tsx:97"
+    "src/routes/progress/Body.tsx:104"
   ],
   "DELETE /v1/weight-goal": [
-    "src/routes/progress/Body.tsx:433"
+    "src/routes/progress/Body.tsx:442"
   ],
   "GET /v1/admin/abuse": [
-    "src/routes/Admin.tsx:474"
+    "src/routes/Admin.tsx:476"
   ],
   "GET /v1/admin/audit": [
     "src/routes/Admin.tsx:196"
   ],
   "GET /v1/admin/client-errors": [
-    "src/routes/Admin.tsx:473"
+    "src/routes/Admin.tsx:475"
   ],
   "GET /v1/admin/metrics": [
-    "src/routes/Admin.tsx:222"
+    "src/routes/Admin.tsx:223"
   ],
   "GET /v1/admin/reports": [
     "src/routes/Admin.tsx:63",
@@ -124,7 +124,7 @@
   ],
   "GET /v1/admin/users": [
     "src/routes/Admin.tsx:132",
-    "src/routes/Admin.tsx:367"
+    "src/routes/Admin.tsx:369"
   ],
   "GET /v1/auth/2fa": [
     "src/routes/settings/Security.tsx:98"
@@ -141,16 +141,17 @@
   ],
   "GET /v1/blocks/active": [
     "src/components/RaceAndBlocks.tsx:98",
-    "src/routes/log/LiveWorkout.tsx:254"
+    "src/routes/log/LiveWorkout.tsx:257"
   ],
   "GET /v1/body-metrics": [
-    "src/routes/progress/Body.tsx:48"
+    "src/lib/queries.ts:167",
+    "src/lib/queries.ts:61"
   ],
   "GET /v1/body-photos": [
-    "src/lib/photos.ts:71"
+    "src/lib/photos.ts:85"
   ],
   "GET /v1/body-photos/:param": [
-    "src/lib/photos.ts:92"
+    "src/lib/photos.ts:113"
   ],
   "GET /v1/buddies": [
     "src/routes/social/Buddies.tsx:33"
@@ -192,32 +193,32 @@
     "src/routes/social/EventDetail.tsx:31"
   ],
   "GET /v1/exercise-notes": [
-    "src/lib/queries.ts:151",
-    "src/lib/queries.ts:62"
+    "src/lib/queries.ts:154",
+    "src/lib/queries.ts:60"
   ],
   "GET /v1/exercises/:param/history": [
     "src/routes/library/ExerciseDetail.tsx:30"
   ],
   "GET /v1/exercises/custom": [
-    "src/lib/queries.ts:127",
-    "src/lib/queries.ts:57"
+    "src/lib/queries.ts:130",
+    "src/lib/queries.ts:55"
   ],
   "GET /v1/feed": [
     "src/routes/social/Feed.tsx:15"
   ],
   "GET /v1/gear": [
-    "src/lib/queries.ts:142",
-    "src/lib/queries.ts:60"
+    "src/lib/queries.ts:145",
+    "src/lib/queries.ts:58"
   ],
   "GET /v1/groups": [
     "src/routes/social/Groups.tsx:15",
-    "src/routes/social/Leaderboards.tsx:31"
+    "src/routes/social/Leaderboards.tsx:33"
   ],
   "GET /v1/groups/:param": [
     "src/routes/social/GroupDetail.tsx:62"
   ],
   "GET /v1/groups/:param/announcements": [
-    "src/routes/social/GroupDetail.tsx:514"
+    "src/routes/social/GroupDetail.tsx:520"
   ],
   "GET /v1/groups/:param/coach": [
     "src/routes/social/GroupDetail.tsx:71"
@@ -226,15 +227,15 @@
     "src/routes/social/GroupDetail.tsx:66"
   ],
   "GET /v1/gyms": [
-    "src/lib/queries.ts:146",
-    "src/lib/queries.ts:59"
+    "src/lib/queries.ts:149",
+    "src/lib/queries.ts:57"
   ],
   "GET /v1/habit-routines": [
     "src/components/HabitRoutines.tsx:21"
   ],
   "GET /v1/habits": [
-    "src/lib/queries.ts:155",
-    "src/lib/queries.ts:61",
+    "src/lib/queries.ts:158",
+    "src/lib/queries.ts:59",
     "src/routes/habits/Habits.tsx:33"
   ],
   "GET /v1/habits/:param": [
@@ -244,37 +245,38 @@
     "src/routes/habits/HabitDetail.tsx:38"
   ],
   "GET /v1/habits/catalog": [
-    "src/lib/queries.ts:159"
+    "src/lib/queries.ts:162"
   ],
   "GET /v1/handles/:param": [
-    "src/routes/Welcome.tsx:62",
-    "src/routes/settings/ProfileSettings.tsx:21"
+    "src/routes/Welcome.tsx:65",
+    "src/routes/settings/ProfileSettings.tsx:22"
   ],
   "GET /v1/insights": [
     "src/routes/Insights.tsx:21"
   ],
   "GET /v1/journal": [
-    "src/components/Mood.tsx:49",
+    "src/components/Mood.tsx:34",
+    "src/components/Mood.tsx:73",
     "src/routes/Journal.tsx:43"
   ],
   "GET /v1/leaderboards/:param": [
-    "src/routes/social/Leaderboards.tsx:35"
+    "src/routes/social/Leaderboards.tsx:38"
   ],
   "GET /v1/library": [
-    "src/lib/queries.ts:122",
-    "src/lib/queries.ts:126",
-    "src/lib/queries.ts:56"
+    "src/lib/queries.ts:125",
+    "src/lib/queries.ts:129",
+    "src/lib/queries.ts:54"
   ],
   "GET /v1/me": [
-    "src/lib/photos.ts:120",
+    "src/lib/photos.ts:142",
     "src/lib/session.tsx:36",
-    "src/routes/Welcome.tsx:107"
+    "src/routes/Welcome.tsx:120"
   ],
   "GET /v1/me/achievements": [
     "src/routes/progress/Achievements.tsx:28"
   ],
   "GET /v1/me/blocks": [
-    "src/routes/settings/Privacy.tsx:14"
+    "src/routes/settings/Privacy.tsx:15"
   ],
   "GET /v1/me/calendar": [
     "src/routes/settings/ActivityImport.tsx:131"
@@ -291,7 +293,7 @@
     "src/routes/progress/Progress.tsx:56"
   ],
   "GET /v1/me/recap": [
-    "src/routes/Recap.tsx:30"
+    "src/routes/Recap.tsx:32"
   ],
   "GET /v1/me/recap/month": [
     "src/routes/MonthRecap.tsx:37"
@@ -304,7 +306,7 @@
     "src/routes/progress/RecordHistory.tsx:38"
   ],
   "GET /v1/me/rest-days": [
-    "src/lib/queries.ts:138"
+    "src/lib/queries.ts:141"
   ],
   "GET /v1/me/review": [
     "src/routes/Review.tsx:45"
@@ -313,20 +315,20 @@
     "src/routes/settings/Security.tsx:97"
   ],
   "GET /v1/me/stats": [
-    "src/lib/queries.ts:110"
+    "src/lib/queries.ts:113"
   ],
   "GET /v1/me/xp": [
     "src/routes/progress/Xp.tsx:31"
   ],
   "GET /v1/notifications": [
-    "src/routes/Notifications.tsx:17"
+    "src/routes/Notifications.tsx:18"
   ],
   "GET /v1/notifications/preferences": [
-    "src/routes/settings/Data.tsx:161",
-    "src/routes/settings/NotificationSettings.tsx:26"
+    "src/routes/settings/Data.tsx:163",
+    "src/routes/settings/NotificationSettings.tsx:27"
   ],
   "GET /v1/notifications/unread-count": [
-    "src/shell/Shell.tsx:103"
+    "src/shell/Shell.tsx:105"
   ],
   "GET /v1/nutrition/barcode/:param": [
     "src/routes/progress/Food.tsx:309"
@@ -339,7 +341,7 @@
   ],
   "GET /v1/nutrition/foods": [
     "src/routes/progress/Food.tsx:52",
-    "src/routes/progress/Food.tsx:628"
+    "src/routes/progress/Food.tsx:630"
   ],
   "GET /v1/nutrition/recent": [
     "src/routes/progress/Food.tsx:50"
@@ -371,13 +373,13 @@
   "GET /v1/plans": [
     "src/routes/plans/Plans.tsx:21",
     "src/routes/social/Challenges.tsx:225",
-    "src/routes/social/GroupDetail.tsx:446"
+    "src/routes/social/GroupDetail.tsx:452"
   ],
   "GET /v1/plans/:param": [
     "src/routes/plans/PlanDetail.tsx:123"
   ],
   "GET /v1/plans/:param/export": [
-    "src/routes/plans/PlanDetail.tsx:214"
+    "src/routes/plans/PlanDetail.tsx:216"
   ],
   "GET /v1/plans/active": [
     "src/routes/Today.tsx:106"
@@ -385,23 +387,23 @@
   "GET /v1/plans/templates": [
     "src/routes/plans/Plans.tsx:25",
     "src/routes/social/Challenges.tsx:224",
-    "src/routes/social/GroupDetail.tsx:445"
+    "src/routes/social/GroupDetail.tsx:451"
   ],
   "GET /v1/readiness": [
-    "src/components/Readiness.tsx:28"
+    "src/components/Readiness.tsx:29"
   ],
   "GET /v1/reflections": [
     "src/components/Reflection.tsx:14"
   ],
   "GET /v1/routines": [
-    "src/lib/queries.ts:163",
-    "src/lib/queries.ts:58"
+    "src/lib/queries.ts:171",
+    "src/lib/queries.ts:56"
   ],
   "GET /v1/search": [
     "src/lib/search.ts:38"
   ],
   "GET /v1/trash": [
-    "src/routes/Trash.tsx:35"
+    "src/routes/Trash.tsx:36"
   ],
   "GET /v1/weigh-ins": [
     "src/components/Standards.tsx:30",
@@ -411,11 +413,12 @@
     "src/routes/progress/Body.tsx:52"
   ],
   "GET /v1/workouts/:param": [
-    "src/lib/queries.ts:209"
+    "src/lib/queries.ts:217",
+    "src/lib/sync.ts:340"
   ],
   "GET /v1/workouts/changes": [
-    "src/lib/queries.ts:181",
-    "src/lib/sync.ts:343"
+    "src/lib/queries.ts:189",
+    "src/lib/sync.ts:368"
   ],
   "GET /v1/workouts/import/:param": [
     "src/routes/settings/ActivityImport.tsx:48"
@@ -434,36 +437,36 @@
     "src/routes/settings/GearSettings.tsx:63"
   ],
   "PATCH /v1/groups/:param": [
-    "src/routes/social/GroupDetail.tsx:178",
-    "src/routes/social/GroupDetail.tsx:376"
+    "src/routes/social/GroupDetail.tsx:184",
+    "src/routes/social/GroupDetail.tsx:382"
   ],
   "PATCH /v1/groups/:param/me": [
-    "src/routes/social/GroupDetail.tsx:158",
-    "src/routes/social/GroupDetail.tsx:169"
+    "src/routes/social/GroupDetail.tsx:164",
+    "src/routes/social/GroupDetail.tsx:175"
   ],
   "PATCH /v1/groups/:param/members/:param": [
-    "src/routes/social/GroupDetail.tsx:353",
-    "src/routes/social/GroupDetail.tsx:358"
+    "src/routes/social/GroupDetail.tsx:359",
+    "src/routes/social/GroupDetail.tsx:364"
   ],
   "PATCH /v1/habits/:param": [
     "src/routes/habits/HabitDetail.tsx:66"
   ],
   "PATCH /v1/me/profile": [
-    "src/lib/photos.ts:135",
-    "src/lib/photos.ts:147",
     "src/lib/photos.ts:157",
-    "src/routes/Welcome.tsx:96",
+    "src/lib/photos.ts:169",
+    "src/lib/photos.ts:179",
+    "src/routes/Welcome.tsx:100",
     "src/routes/settings/useProfilePatch.ts:14",
-    "src/routes/social/Leaderboards.tsx:41"
+    "src/routes/social/Leaderboards.tsx:52"
   ],
   "POST /v1/admin/reports/:param/resolve": [
     "src/routes/Admin.tsx:66"
   ],
   "POST /v1/admin/users/:param/merge": [
-    "src/routes/Admin.tsx:375"
+    "src/routes/Admin.tsx:377"
   ],
   "POST /v1/admin/users/:param/official": [
-    "src/routes/Admin.tsx:309"
+    "src/routes/Admin.tsx:311"
   ],
   "POST /v1/auth/2fa/disable": [
     "src/routes/settings/Security.tsx:166"
@@ -554,8 +557,8 @@
     "src/components/RaceAndBlocks.tsx:115"
   ],
   "POST /v1/buddies": [
-    "src/routes/social/Buddies.tsx:187",
-    "src/routes/social/Profile.tsx:226"
+    "src/routes/social/Buddies.tsx:196",
+    "src/routes/social/Profile.tsx:233"
   ],
   "POST /v1/buddies/:param/accept": [
     "src/routes/social/Buddies.tsx:94"
@@ -564,7 +567,7 @@
     "src/routes/social/Buddies.tsx:49"
   ],
   "POST /v1/chains": [
-    "src/routes/Welcome.tsx:101",
+    "src/routes/Welcome.tsx:106",
     "src/routes/settings/Training.tsx:145"
   ],
   "POST /v1/chains/:param/repair": [
@@ -602,16 +605,16 @@
     "src/routes/social/Groups.tsx:83"
   ],
   "POST /v1/groups/:param/announcements": [
-    "src/routes/social/GroupDetail.tsx:524"
+    "src/routes/social/GroupDetail.tsx:530"
   ],
   "POST /v1/groups/:param/invite/rotate": [
-    "src/routes/social/GroupDetail.tsx:146"
+    "src/routes/social/GroupDetail.tsx:152"
   ],
   "POST /v1/groups/:param/leave": [
-    "src/routes/social/GroupDetail.tsx:105"
+    "src/routes/social/GroupDetail.tsx:106"
   ],
   "POST /v1/groups/:param/members/:param/plan": [
-    "src/routes/social/GroupDetail.tsx:455"
+    "src/routes/social/GroupDetail.tsx:461"
   ],
   "POST /v1/groups/join": [
     "src/routes/social/Groups.tsx:84"
@@ -624,13 +627,10 @@
   ],
   "POST /v1/habits": [
     "src/components/HabitForm.tsx:240",
-    "src/routes/Welcome.tsx:105"
+    "src/routes/Welcome.tsx:115"
   ],
   "POST /v1/habits/:param/archive": [
     "src/routes/habits/HabitDetail.tsx:95"
-  ],
-  "POST /v1/habits/:param/days/:param/add": [
-    "src/components/FocusTimer.tsx:73"
   ],
   "POST /v1/habits/:param/pause": [
     "src/routes/habits/HabitDetail.tsx:75"
@@ -639,7 +639,7 @@
     "src/routes/habits/HabitDetail.tsx:86"
   ],
   "POST /v1/habits/:param/snooze": [
-    "src/routes/habits/HabitDetail.tsx:456"
+    "src/routes/habits/HabitDetail.tsx:458"
   ],
   "POST /v1/habits/:param/unarchive": [
     "src/routes/habits/HabitDetail.tsx:95"
@@ -651,7 +651,7 @@
     "src/routes/settings/ActivityImport.tsx:139"
   ],
   "POST /v1/me/delete": [
-    "src/routes/settings/Data.tsx:73"
+    "src/routes/settings/Data.tsx:75"
   ],
   "POST /v1/me/delete/cancel": [
     "src/routes/Today.tsx:204"
@@ -663,10 +663,10 @@
     "src/routes/social/People.tsx:33"
   ],
   "POST /v1/me/import": [
-    "src/routes/settings/Data.tsx:54"
+    "src/routes/settings/Data.tsx:56"
   ],
   "POST /v1/me/onboarding": [
-    "src/routes/Welcome.tsx:81"
+    "src/routes/Welcome.tsx:84"
   ],
   "POST /v1/me/terms": [
     "src/components/TermsGate.tsx:24"
@@ -684,8 +684,8 @@
     "src/lib/pwa.ts:138"
   ],
   "POST /v1/notifications/read": [
-    "src/routes/Notifications.tsx:27",
-    "src/routes/Notifications.tsx:39"
+    "src/lib/inbox.ts:15",
+    "src/routes/Notifications.tsx:46"
   ],
   "POST /v1/notifications/unsubscribe": [
     "src/routes/auth/Unsubscribe.tsx:15"
@@ -697,7 +697,7 @@
     "src/routes/progress/Food.tsx:369"
   ],
   "POST /v1/nutrition/recipes": [
-    "src/routes/progress/Food.tsx:643"
+    "src/routes/progress/Food.tsx:648"
   ],
   "POST /v1/pauses": [
     "src/routes/settings/PauseSection.tsx:165"
@@ -718,11 +718,11 @@
     "src/routes/plans/Plans.tsx:62"
   ],
   "POST /v1/plans/:param/start": [
-    "src/routes/plans/PlanDetail.tsx:306",
-    "src/routes/plans/PlanDetail.tsx:309"
+    "src/routes/plans/PlanDetail.tsx:308",
+    "src/routes/plans/PlanDetail.tsx:311"
   ],
   "POST /v1/plans/:param/stop": [
-    "src/routes/plans/PlanDetail.tsx:301"
+    "src/routes/plans/PlanDetail.tsx:303"
   ],
   "POST /v1/plans/import": [
     "src/routes/plans/Plans.tsx:48"
@@ -734,7 +734,7 @@
     "src/components/social.tsx:273"
   ],
   "POST /v1/routines": [
-    "src/routes/library/RoutineEditor.tsx:51"
+    "src/routes/library/RoutineEditor.tsx:71"
   ],
   "POST /v1/routines/from-template/:param": [
     "src/routes/library/Routines.tsx:22"
@@ -743,20 +743,20 @@
     "src/lib/undo.ts:57"
   ],
   "POST /v1/workouts/batch": [
-    "src/lib/sync.ts:235"
+    "src/lib/sync.ts:237"
   ],
   "POST /v1/workouts/import": [
     "src/routes/settings/ActivityImport.tsx:43"
   ],
   "PUT /v1/body-metrics/:param": [
-    "src/routes/progress/Body.tsx:115"
+    "src/routes/progress/Body.tsx:123"
   ],
   "PUT /v1/body-photos/:param": [
     "src/lib/photos.ts:44"
   ],
   "PUT /v1/exercise-notes/:param": [
     "src/routes/library/ExerciseDetail.tsx:46",
-    "src/routes/log/LiveWorkout.tsx:708"
+    "src/routes/log/LiveWorkout.tsx:715"
   ],
   "PUT /v1/exercises/custom/:param": [
     "src/components/CustomExerciseForm.tsx:40"
@@ -768,10 +768,10 @@
     "src/components/HabitRoutines.tsx:97"
   ],
   "PUT /v1/habits/:param/days": [
-    "src/routes/habits/HabitDetail.tsx:119"
+    "src/routes/habits/HabitDetail.tsx:121"
   ],
   "PUT /v1/habits/:param/days/:param": [
-    "src/lib/habits.ts:133"
+    "src/lib/habits.ts:137"
   ],
   "PUT /v1/habits/order": [
     "src/components/HabitOrder.tsx:50"
@@ -783,46 +783,45 @@
     "src/components/MonthlyGoal.tsx:29"
   ],
   "PUT /v1/me/rest-days/:param": [
-    "src/components/AdjustToday.tsx:42",
+    "src/components/AdjustToday.tsx:47",
     "src/routes/log/LogSheet.tsx:164"
   ],
   "PUT /v1/notifications/preferences": [
-    "src/routes/settings/Data.tsx:176",
-    "src/routes/settings/Data.tsx:190",
-    "src/routes/settings/NotificationSettings.tsx:39",
-    "src/routes/settings/NotificationSettings.tsx:48"
+    "src/routes/settings/Data.tsx:178",
+    "src/routes/settings/Data.tsx:192",
+    "src/routes/settings/NotificationSettings.tsx:40"
   ],
   "PUT /v1/nutrition/entries/:param": [
     "src/routes/progress/Food.tsx:350",
-    "src/routes/progress/Food.tsx:381"
+    "src/routes/progress/Food.tsx:383"
   ],
   "PUT /v1/nutrition/foods/:param": [
-    "src/routes/progress/Food.tsx:582"
+    "src/routes/progress/Food.tsx:584"
   ],
   "PUT /v1/nutrition/recipes/:param": [
-    "src/routes/progress/Food.tsx:642"
+    "src/routes/progress/Food.tsx:647"
   ],
   "PUT /v1/nutrition/target": [
-    "src/routes/progress/Food.tsx:475",
-    "src/routes/progress/Food.tsx:509"
+    "src/routes/progress/Food.tsx:477",
+    "src/routes/progress/Food.tsx:511"
   ],
   "PUT /v1/plans/:param": [
-    "src/routes/plans/PlanDetail.tsx:171",
-    "src/routes/plans/PlanDetail.tsx:446"
+    "src/routes/plans/PlanDetail.tsx:174",
+    "src/routes/plans/PlanDetail.tsx:448"
   ],
   "PUT /v1/readiness/:param": [
-    "src/components/Readiness.tsx:78"
+    "src/components/Readiness.tsx:82"
   ],
   "PUT /v1/reflections/:param": [
     "src/components/Reflection.tsx:36"
   ],
   "PUT /v1/routines/:param": [
-    "src/routes/library/RoutineEditor.tsx:51"
+    "src/routes/library/RoutineEditor.tsx:71"
   ],
   "PUT /v1/weigh-ins/:param": [
-    "src/routes/progress/Body.tsx:78"
+    "src/routes/progress/Body.tsx:85"
   ],
   "PUT /v1/weight-goal": [
-    "src/routes/progress/Body.tsx:423"
+    "src/routes/progress/Body.tsx:432"
   ]
 }

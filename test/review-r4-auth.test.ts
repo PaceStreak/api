@@ -16,6 +16,7 @@ import { mockFetch } from "./fixtures/fetch.ts";
 import { api, jsonOf, randomIp } from "./fixtures/http.ts";
 import { person } from "./fixtures/profile.ts";
 import { jobCtx } from "./jobs/helpers.ts";
+import { SoftAuthenticator } from "./soft-webauthn.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: response bodies are checked field by field.
 type Json = any;
@@ -174,5 +175,36 @@ describe("Turnstile's retry", () => {
     });
     await expect(verifyTurnstile({ secret: "s", token: "tok", remoteIp: null })).resolves.toBeUndefined();
     expect(calls).toBe(2);
+  });
+});
+
+describe("passkey names", () => {
+  it("a rename to only whitespace is refused, not saved empty", async () => {
+    const { client, token } = await signup();
+    const start = await client.call("/v1/auth/passkeys/register/options", {
+      json: { password: PASSWORD },
+      token,
+    });
+    const ceremony = await jsonOf<Json>(start);
+    const d = new SoftAuthenticator("http://localhost:5173", "localhost");
+    const finish = await client.call("/v1/auth/passkeys/register", {
+      json: {
+        challenge_id: ceremony.challenge_id,
+        credential: await d.register(ceremony.options),
+        name: "Phone",
+      },
+      token,
+    });
+    expect(finish.status).toBe(201);
+    const { id } = await jsonOf<Json>(finish);
+    const res = await client.call(`/v1/auth/passkeys/${id}`, {
+      method: "PATCH",
+      json: { name: "   " },
+      token,
+    });
+    expect(res.status).toBe(422);
+    expect(JSON.stringify(await res.json())).toContain("A name is required");
+    const list = await jsonOf<Json>(await client.call("/v1/auth/passkeys", { token }));
+    expect(list.map((p: Json) => p.name)).toEqual(["Phone"]);
   });
 });

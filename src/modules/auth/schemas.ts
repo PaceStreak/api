@@ -47,7 +47,14 @@ export const RegisterPasskey = z.object({
   credential: z.record(z.string(), z.unknown()),
   name: z.string().max(60).nullable().optional(),
 });
-export const RenamePasskey = z.object({ name: z.string().min(1).max(60) });
+// rename() saves the name trimmed, so a whitespace-only one is refused rather than saved as "".
+export const RenamePasskey = z.object({
+  name: z
+    .string()
+    .min(1)
+    .max(60)
+    .refine((s) => s.trim() !== "", "A name is required"),
+});
 export const PasskeyParam = z.object({ passkey_id: z.uuid() });
 export const PasskeySignIn = z.object({
   challenge_id: z.string().max(128),

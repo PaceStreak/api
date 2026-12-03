@@ -223,11 +223,14 @@ describe("game consumers and concurrency", () => {
     const { db } = testDb();
     const rows = await db.select({ id: workouts.id }).from(workouts).where(eq(workouts.userId, me.userId));
     expect(rows).toHaveLength(6);
-    const inbox = await jsonOf<{ items?: { title: string }[] } | { title: string }[]>(
-      await api("/v1/notifications", { token: me.token }),
-    );
-    const titles = (Array.isArray(inbox) ? inbox : (inbox.items ?? [])).map((n) => n.title);
+    const inbox = await jsonOf<
+      { items?: { title: string; url: string | null }[] } | { title: string; url: string | null }[]
+    >(await api("/v1/notifications", { token: me.token }));
+    const notes = Array.isArray(inbox) ? inbox : (inbox.items ?? []);
+    const titles = notes.map((n) => n.title);
     expect(titles.filter((t) => t.startsWith("Level 2"))).toHaveLength(1);
     expect(titles).toContain("Unlocked: First log");
+    // The app's XP page: there is no /profile page, so that link opened a 404.
+    expect(notes.find((n) => n.title.startsWith("Level 2"))?.url).toBe("/progress/xp");
   });
 });

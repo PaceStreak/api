@@ -14,7 +14,9 @@
  * is reported as an error, so a new dynamic call site cannot slip past the check.
  *
  * It also vendors the app's `src/lib/types.ts` as `test/contract/app-types.ts`, which the response schemas in
- * test/contract/schemas.ts are type-checked against (`satisfies`).
+ * test/contract/schemas.ts are type-checked against (`satisfies`), and the router's paths in `src/App.tsx` as
+ * `test/contract/app-pages.json`, which every notification link the API writes must match
+ * (test/contract/note-urls.test.ts).
  *
  * Usage: tsx scripts/extract-app-routes.ts [--app ../app] [--check]
  *   --check: fail (exit 1) when the committed files differ from what the app would produce (CI, with the app
@@ -26,6 +28,7 @@ import path from "node:path";
 const root = path.resolve(import.meta.dirname, "..");
 const OUT_ROUTES = path.join(root, "test/contract/app-routes.json");
 const OUT_TYPES = path.join(root, "test/contract/app-types.ts");
+const OUT_PAGES = path.join(root, "test/contract/app-pages.json");
 
 /** Files whose non-literal `api(...)` calls only forward a path their callers pass as a literal. */
 const FORWARDERS = new Set([
@@ -389,6 +392,14 @@ export function routeTable(calls: readonly CallSite[]): Record<string, string[]>
   return Object.fromEntries([...table.entries()].sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
+/** The app's page paths: every `path: "..."` in its router (src/App.tsx), the catch-all `*` left out, sorted. */
+export function pagePaths(appTsx: string): string[] {
+  const paths = new Set<string>();
+  for (const m of stripComments(appTsx).matchAll(/\bpath:\s*"([^"]+)"/g))
+    if (m[1] !== "*") paths.add(m[1] as string);
+  return [...paths].sort();
+}
+
 const TYPES_HEADER =
   "// Vendored from PaceStreak/app src/lib/types.ts by scripts/extract-app-routes.ts. Do not edit by hand.\n" +
   "";
@@ -408,10 +419,12 @@ function main(): void {
   }
   const routes = `${JSON.stringify(routeTable(calls), null, 2)}\n`;
   const types = TYPES_HEADER + readFileSync(path.join(appDir, "src/lib/types.ts"), "utf8");
+  const pages = `${JSON.stringify({ paths: pagePaths(readFileSync(path.join(appDir, "src/App.tsx"), "utf8")) }, null, 2)}\n`;
   if (argv.includes("--check")) {
     const stale = [
       [OUT_ROUTES, routes],
       [OUT_TYPES, types],
+      [OUT_PAGES, pages],
     ].filter(([f, want]) => !existsSync(f as string) || readFileSync(f as string, "utf8") !== want);
     for (const [f] of stale)
       console.error(`${path.relative(root, f as string)} is stale: rerun scripts/extract-app-routes.ts`);
@@ -421,6 +434,7 @@ function main(): void {
   }
   writeFileSync(OUT_ROUTES, routes);
   writeFileSync(OUT_TYPES, types);
+  writeFileSync(OUT_PAGES, pages);
   console.log(`app contract: ${calls.length} call sites, ${Object.keys(JSON.parse(routes)).length} routes`);
 }
 

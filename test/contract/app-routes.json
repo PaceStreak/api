@@ -15,7 +15,7 @@
     "src/routes/progress/Body.tsx:128"
   ],
   "DELETE /v1/body-photos/:param": [
-    "src/lib/photos.ts:185"
+    "src/lib/photos.ts:207"
   ],
   "DELETE /v1/chains/:param": [
     "src/routes/settings/Training.tsx:158"
@@ -147,10 +147,10 @@
     "src/routes/progress/Body.tsx:48"
   ],
   "GET /v1/body-photos": [
-    "src/lib/photos.ts:71"
+    "src/lib/photos.ts:85"
   ],
   "GET /v1/body-photos/:param": [
-    "src/lib/photos.ts:92"
+    "src/lib/photos.ts:113"
   ],
   "GET /v1/buddies": [
     "src/routes/social/Buddies.tsx:33"
@@ -211,7 +211,7 @@
   ],
   "GET /v1/groups": [
     "src/routes/social/Groups.tsx:15",
-    "src/routes/social/Leaderboards.tsx:31"
+    "src/routes/social/Leaderboards.tsx:33"
   ],
   "GET /v1/groups/:param": [
     "src/routes/social/GroupDetail.tsx:62"
@@ -258,7 +258,7 @@
     "src/routes/Journal.tsx:43"
   ],
   "GET /v1/leaderboards/:param": [
-    "src/routes/social/Leaderboards.tsx:35"
+    "src/routes/social/Leaderboards.tsx:38"
   ],
   "GET /v1/library": [
     "src/lib/queries.ts:114",
@@ -266,7 +266,7 @@
     "src/lib/queries.ts:48"
   ],
   "GET /v1/me": [
-    "src/lib/photos.ts:120",
+    "src/lib/photos.ts:142",
     "src/lib/session.tsx:36",
     "src/routes/Welcome.tsx:107"
   ],
@@ -319,7 +319,7 @@
     "src/routes/progress/Xp.tsx:31"
   ],
   "GET /v1/notifications": [
-    "src/routes/Notifications.tsx:17"
+    "src/routes/Notifications.tsx:18"
   ],
   "GET /v1/notifications/preferences": [
     "src/routes/settings/Data.tsx:161",
@@ -411,11 +411,12 @@
     "src/routes/progress/Body.tsx:52"
   ],
   "GET /v1/workouts/:param": [
-    "src/lib/queries.ts:201"
+    "src/lib/queries.ts:201",
+    "src/lib/sync.ts:326"
   ],
   "GET /v1/workouts/changes": [
     "src/lib/queries.ts:173",
-    "src/lib/sync.ts:331"
+    "src/lib/sync.ts:354"
   ],
   "GET /v1/workouts/import/:param": [
     "src/routes/settings/ActivityImport.tsx:48"
@@ -449,12 +450,12 @@
     "src/routes/habits/HabitDetail.tsx:66"
   ],
   "PATCH /v1/me/profile": [
-    "src/lib/photos.ts:135",
-    "src/lib/photos.ts:147",
     "src/lib/photos.ts:157",
+    "src/lib/photos.ts:169",
+    "src/lib/photos.ts:179",
     "src/routes/Welcome.tsx:96",
     "src/routes/settings/useProfilePatch.ts:14",
-    "src/routes/social/Leaderboards.tsx:41"
+    "src/routes/social/Leaderboards.tsx:52"
   ],
   "POST /v1/admin/reports/:param/resolve": [
     "src/routes/Admin.tsx:66"
@@ -684,8 +685,8 @@
     "src/lib/pwa.ts:138"
   ],
   "POST /v1/notifications/read": [
-    "src/routes/Notifications.tsx:27",
-    "src/routes/Notifications.tsx:39"
+    "src/lib/inbox.ts:15",
+    "src/routes/Notifications.tsx:43"
   ],
   "POST /v1/notifications/unsubscribe": [
     "src/routes/auth/Unsubscribe.tsx:15"

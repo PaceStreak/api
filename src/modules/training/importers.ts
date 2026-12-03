@@ -114,21 +114,49 @@ export interface ParseResult {
 
 const session = (
   s: Partial<ParsedSession> & Pick<ParsedSession, "startedAt" | "discipline">,
-): ParsedSession => ({
-  offsetMin: 0,
-  durationSec: null,
-  distanceM: null,
-  elevationM: null,
-  title: null,
-  notes: null,
-  effort: null,
-  feel: null,
-  splits: [],
-  avgHr: null,
-  maxHr: null,
-  hrSamples: [],
-  ...s,
-});
+): ParsedSession =>
+  inWorkoutRanges({
+    offsetMin: 0,
+    durationSec: null,
+    distanceM: null,
+    elevationM: null,
+    title: null,
+    notes: null,
+    effort: null,
+    feel: null,
+    splits: [],
+    avgHr: null,
+    maxHr: null,
+    hrSamples: [],
+    ...s,
+  });
+
+const MAX_SPLITS = 500;
+const within = (v: number | null, lo: number, hi: number) => (v !== null && v >= lo && v <= hi ? v : null);
+const splitOk = (x: { m: number; sec: number }) =>
+  Number.isInteger(x.m) &&
+  x.m >= 1 &&
+  x.m <= 1000 &&
+  Number.isInteger(x.sec) &&
+  x.sec >= 0 &&
+  x.sec <= 86_400;
+
+/**
+ * A session's measurements limited to what PUT /v1/workouts accepts (WorkoutIn), since the app sends a stored
+ * session back whole when it is edited or logged again: a value outside the range (a device's heart-rate glitch,
+ * an odd CSV elevation) becomes null, and the splits keep their run of valid kilometres from the start.
+ */
+export function inWorkoutRanges(s: ParsedSession): ParsedSession {
+  const hr = (v: number | null) => within(v === null ? null : Math.trunc(v), 30, 240);
+  const bad = s.splits.findIndex((x) => !splitOk(x));
+  return {
+    ...s,
+    elevationM: within(s.elevationM, 0, 20_000),
+    avgHr: hr(s.avgHr),
+    maxHr: hr(s.maxHr),
+    splits: s.splits.slice(0, Math.min(MAX_SPLITS, bad === -1 ? s.splits.length : bad)),
+  };
+}
 
 const goodSorted = (samples: readonly Sample[]) =>
   samples.filter(([, b]) => b >= 30 && b <= 240).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
@@ -186,7 +214,7 @@ export function kmSplits(
   for (let i = 0; i + 1 < pts.length; i++) {
     const [d0, t0] = pts[i] as readonly [number, number];
     const [d1, t1] = pts[i + 1] as readonly [number, number];
-    while (d1 >= mark && mark > d0 && splits.length < 500) {
+    while (d1 >= mark && mark > d0 && splits.length < MAX_SPLITS) {
       const frac = d1 > d0 ? (mark - d0) / (d1 - d0) : 0;
       // Python's timedelta * float rounds to microseconds.
       const cross = t0 + Math.round((t1 - t0) * frac * 1000) / 1000;
@@ -196,7 +224,9 @@ export function kmSplits(
     }
   }
   const remainder = lastPt[0] - (mark - 1000);
-  if (remainder >= 50) splits.push({ m: pyRound(remainder), sec: pyRound((lastPt[1] - lastCross) / 1000) });
+  // Past the 500th kilometre the remainder is the rest of the track, not the last part-kilometre.
+  if (remainder >= 50 && splits.length < MAX_SPLITS)
+    splits.push({ m: pyRound(remainder), sec: pyRound((lastPt[1] - lastCross) / 1000) });
   return splits;
 }
 

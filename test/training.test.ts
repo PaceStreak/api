@@ -12,10 +12,16 @@ import { d1Budget } from "../src/lib/plan.ts";
 import { uuid7 } from "../src/lib/uuid7.ts";
 import * as game from "../src/modules/game/service.ts";
 import { MAX_ROUTINES } from "../src/modules/training/exercises.ts";
-import { hrSummary } from "../src/modules/training/importers.ts";
+import {
+  hrSummary,
+  inWorkoutRanges,
+  kmSplits,
+  type ParsedSession,
+  parseCsvFile,
+} from "../src/modules/training/importers.ts";
 import { pyIsoUtc, uuid5 } from "../src/modules/training/imports.ts";
 import { matchExercise } from "../src/modules/training/lifting.ts";
-import { MAX_PER_WEEK, MAX_WEEKS } from "../src/modules/training/schemas.ts";
+import { MAX_PER_WEEK, MAX_WEEKS, WorkoutIn } from "../src/modules/training/schemas.ts";
 import * as w from "../src/modules/training/workouts.ts";
 import { authed } from "./fixtures/auth.ts";
 import { authedBatch, testDb } from "./fixtures/db.ts";
@@ -367,6 +373,71 @@ describe("import helpers", () => {
     // One sample a second for two days: a long FIT file. `Math.max(...)` over it threw a RangeError (a 500).
     const samples = Array.from({ length: 172_800 }, (_, i) => [i * 1000, 100 + (i % 90)] as const);
     expect(hrSummary(samples)).toEqual([expect.any(Number), 189]);
+  });
+
+  describe("keep an imported session within what the app can save back", () => {
+    // What PUT /v1/workouts/{id} would get when the app sends the stored session back (QuickEdit, "Log again").
+    const saveable = (p: ParsedSession) =>
+      WorkoutIn.safeParse({
+        discipline: p.discipline,
+        started_at: new Date(p.startedAt).toISOString(),
+        client_updated_at: new Date(p.startedAt).toISOString(),
+        duration_sec: p.durationSec,
+        distance_m: p.distanceM,
+        elevation_m: p.elevationM,
+        effort: p.effort,
+        feel: p.feel,
+        avg_hr: p.avgHr,
+        max_hr: p.maxHr,
+        splits: p.splits,
+      }).error?.issues.map((i) => i.path.join("."));
+
+    it("a 600 km ride keeps its first 500 kilometre splits", () => {
+      const splits = kmSplits([
+        [0, 0],
+        [600_000, 20 * 3_600_000],
+      ]);
+      expect(splits).toHaveLength(500);
+      expect(splits.every((x) => x.m === 1000)).toBe(true);
+    });
+
+    it("an elevation from a CSV outside 0..20,000 m is dropped", () => {
+      const csv =
+        "date,duration_min,elevation_m\n2026-05-01 07:00,60,-12\n2026-05-02 07:00,60,25000\n2026-05-03 07:00,60,800\n";
+      const parsed = parseCsvFile(new TextEncoder().encode(csv), "UTC").sessions;
+      expect(parsed.map((x) => x.elevationM)).toEqual([null, null, 800]);
+      for (const x of parsed) expect(saveable(x)).toBeUndefined();
+    });
+
+    it("a device's heart rate outside 30..240 and splits past the limits are dropped", () => {
+      const odd = inWorkoutRanges({
+        startedAt: Date.UTC(2026, 4, 1, 7),
+        offsetMin: 0,
+        discipline: "ride",
+        durationSec: 3600,
+        distanceM: 30_000,
+        elevationM: 20_001,
+        title: null,
+        notes: null,
+        effort: null,
+        feel: null,
+        splits: [
+          { m: 1000, sec: 120 },
+          { m: 1000, sec: 90_000 },
+          { m: 1000, sec: 120 },
+        ],
+        avgHr: 250.7,
+        maxHr: 254,
+        hrSamples: [],
+      });
+      expect(odd).toMatchObject({
+        elevationM: null,
+        avgHr: null,
+        maxHr: null,
+        splits: [{ m: 1000, sec: 120 }],
+      });
+      expect(saveable(odd)).toBeUndefined();
+    });
   });
 
   it("match library names the way the Python matcher did", () => {

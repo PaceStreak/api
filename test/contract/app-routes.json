@@ -192,22 +192,22 @@
     "src/routes/social/EventDetail.tsx:31"
   ],
   "GET /v1/exercise-notes": [
-    "src/lib/queries.ts:143",
-    "src/lib/queries.ts:54"
+    "src/lib/queries.ts:151",
+    "src/lib/queries.ts:62"
   ],
   "GET /v1/exercises/:param/history": [
     "src/routes/library/ExerciseDetail.tsx:30"
   ],
   "GET /v1/exercises/custom": [
-    "src/lib/queries.ts:119",
-    "src/lib/queries.ts:49"
+    "src/lib/queries.ts:127",
+    "src/lib/queries.ts:57"
   ],
   "GET /v1/feed": [
     "src/routes/social/Feed.tsx:15"
   ],
   "GET /v1/gear": [
-    "src/lib/queries.ts:134",
-    "src/lib/queries.ts:52"
+    "src/lib/queries.ts:142",
+    "src/lib/queries.ts:60"
   ],
   "GET /v1/groups": [
     "src/routes/social/Groups.tsx:15",
@@ -226,15 +226,15 @@
     "src/routes/social/GroupDetail.tsx:66"
   ],
   "GET /v1/gyms": [
-    "src/lib/queries.ts:138",
-    "src/lib/queries.ts:51"
+    "src/lib/queries.ts:146",
+    "src/lib/queries.ts:59"
   ],
   "GET /v1/habit-routines": [
     "src/components/HabitRoutines.tsx:21"
   ],
   "GET /v1/habits": [
-    "src/lib/queries.ts:147",
-    "src/lib/queries.ts:53",
+    "src/lib/queries.ts:155",
+    "src/lib/queries.ts:61",
     "src/routes/habits/Habits.tsx:33"
   ],
   "GET /v1/habits/:param": [
@@ -244,7 +244,7 @@
     "src/routes/habits/HabitDetail.tsx:38"
   ],
   "GET /v1/habits/catalog": [
-    "src/lib/queries.ts:151"
+    "src/lib/queries.ts:159"
   ],
   "GET /v1/handles/:param": [
     "src/routes/Welcome.tsx:62",
@@ -261,9 +261,9 @@
     "src/routes/social/Leaderboards.tsx:35"
   ],
   "GET /v1/library": [
-    "src/lib/queries.ts:114",
-    "src/lib/queries.ts:118",
-    "src/lib/queries.ts:48"
+    "src/lib/queries.ts:122",
+    "src/lib/queries.ts:126",
+    "src/lib/queries.ts:56"
   ],
   "GET /v1/me": [
     "src/lib/photos.ts:120",
@@ -304,7 +304,7 @@
     "src/routes/progress/RecordHistory.tsx:38"
   ],
   "GET /v1/me/rest-days": [
-    "src/lib/queries.ts:130"
+    "src/lib/queries.ts:138"
   ],
   "GET /v1/me/review": [
     "src/routes/Review.tsx:45"
@@ -313,7 +313,7 @@
     "src/routes/settings/Security.tsx:97"
   ],
   "GET /v1/me/stats": [
-    "src/lib/queries.ts:102"
+    "src/lib/queries.ts:110"
   ],
   "GET /v1/me/xp": [
     "src/routes/progress/Xp.tsx:31"
@@ -394,8 +394,8 @@
     "src/components/Reflection.tsx:14"
   ],
   "GET /v1/routines": [
-    "src/lib/queries.ts:155",
-    "src/lib/queries.ts:50"
+    "src/lib/queries.ts:163",
+    "src/lib/queries.ts:58"
   ],
   "GET /v1/search": [
     "src/lib/search.ts:38"
@@ -411,11 +411,11 @@
     "src/routes/progress/Body.tsx:52"
   ],
   "GET /v1/workouts/:param": [
-    "src/lib/queries.ts:201"
+    "src/lib/queries.ts:209"
   ],
   "GET /v1/workouts/changes": [
-    "src/lib/queries.ts:173",
-    "src/lib/sync.ts:331"
+    "src/lib/queries.ts:181",
+    "src/lib/sync.ts:343"
   ],
   "GET /v1/workouts/import/:param": [
     "src/routes/settings/ActivityImport.tsx:48"
@@ -743,7 +743,7 @@
     "src/lib/undo.ts:57"
   ],
   "POST /v1/workouts/batch": [
-    "src/lib/sync.ts:225"
+    "src/lib/sync.ts:235"
   ],
   "POST /v1/workouts/import": [
     "src/routes/settings/ActivityImport.tsx:43"

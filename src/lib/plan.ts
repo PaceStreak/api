@@ -11,7 +11,7 @@
  * - D1: 100,000 rows written and 5 million rows read a day, for the whole account (production and staging share
  *   them). Each index entry counts as a row written, so one workout insert is about seven. A staging run of normal
  *   use wrote 57,000 rows on 1 December 2026; bulk writes (imports) are capped with this in mind
- *   (habits: IMPORT_MAX_DAYS).
+ *   (habits: IMPORT_MAX_DAYS a request, BUCKETS.importHabitDays an account a day).
  */
 export const PLANS = ["free", "paid"] as const;
 export type Plan = (typeof PLANS)[number];

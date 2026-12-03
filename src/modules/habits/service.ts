@@ -11,11 +11,19 @@
  */
 import { HABIT_CATALOG_PAYLOAD, HABIT_TEMPLATE_BY_ID } from "../../catalog/habit-templates.ts";
 import type { Ctx } from "../../ctx.ts";
-import { type AuthedBatch, runBatch, type Stmt } from "../../db/batch.ts";
+import { type AuthedBatch, rateLimitGuard, runBatch, type Stmt } from "../../db/batch.ts";
 import type { Db } from "../../db/client.ts";
 import { conflict, HttpError, notFound } from "../../lib/errors.ts";
 import { pyRound } from "../../lib/format.ts";
-import { assertUnderLimit, BUCKETS, perUser } from "../../lib/ratelimit.ts";
+import {
+  assertUnderLimit,
+  BUCKETS,
+  bucketKey,
+  counterRow,
+  counterUpsert,
+  counterUsed,
+  perUser,
+} from "../../lib/ratelimit.ts";
 import { addDays, daysBetween, localDate, toWire, zone } from "../../lib/time.ts";
 import { uuid7 } from "../../lib/uuid7.ts";
 import {
@@ -731,13 +739,17 @@ interface Preview {
  * Most new days one import writes. Each is a row plus two index entries against D1's 100,000 rows written a day on
  * Free (src/lib/plan.ts), which every account and production share; a file of years of daily habits would spend it
  * in one request. The most recent days go first, days already logged are skipped, so importing the file again
- * continues with the next older ones.
+ * continues with the next older ones: the next day, since an account's imports write at most as many days a day
+ * (BUCKETS.importHabitDays), however often it imports.
  */
 export const IMPORT_MAX_DAYS = 5000;
 /** Days further back than this aren't imported: a history reaching 1549 is a malformed file, not a streak. */
 export const IMPORT_MAX_YEARS = 10;
 
-function importPlan(st: State, parsed: readonly ImportedHabit[]) {
+const DAYS_SPENT = `${BUCKETS.importHabitDays.limit.toLocaleString("en-US")} days a day is the most an import takes. Import the file again tomorrow for the rest.`;
+
+/** `budget`: the days this account's imports may still write today (BUCKETS.importHabitDays). */
+function importPlan(st: State, parsed: readonly ImportedHabit[], budget: number) {
   const live = st.habits.filter((h) => h.archivedAt === null);
   // A file's days are days done; on a quit habit every logged day is a slip, so a column never merges into one
   // and becomes a habit of its own instead.
@@ -768,7 +780,8 @@ function importPlan(st: State, parsed: readonly ImportedHabit[]) {
     }
   });
   candidates.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.column - b.column));
-  const chosen = candidates.slice(0, IMPORT_MAX_DAYS);
+  if (candidates.length > 0 && budget <= 0) throw new HttpError(429, DAYS_SPENT);
+  const chosen = candidates.slice(0, Math.min(IMPORT_MAX_DAYS, budget));
   const byColumn = parsed.map(() => [] as [string, number][]);
   for (const c of chosen) byColumn[c.column]?.push([c.day, c.amount]);
   const named = new Set<string>();
@@ -806,8 +819,10 @@ export async function importHabits(
 ) {
   const now = ctx.clock.now();
   const limit = perUser(ctx.db, BUCKETS.importHabits, authed.userId, now);
-  const [counted] = await authed.write(limit.counter);
+  const daysKey = bucketKey(BUCKETS.importHabitDays.bucket, authed.userId);
+  const [counted, daysRow] = await authed.write(limit.counter, counterRow(ctx.db, daysKey));
   assertUnderLimit(counted, BUCKETS.importHabits.limit);
+  const budget = BUCKETS.importHabitDays.limit - counterUsed(daysRow[0], BUCKETS.importHabitDays, now);
   let parsed: ImportedHabit[];
   try {
     parsed = parse(file.filename, file.bytes);
@@ -816,11 +831,11 @@ export async function importHabits(
     throw err;
   }
   if (dryRun) {
-    const { preview, remaining, tooOld } = importPlan(await readState(ctx, authed), parsed);
+    const { preview, remaining, tooOld } = importPlan(await readState(ctx, authed), parsed, budget);
     return { habits: preview, imported_days: 0, remaining_days: remaining, too_old_days: tooOld };
   }
   return mutate(ctx, authed.userId, authed, false, (st) => {
-    const { live, byName, preview, byColumn, remaining, tooOld } = importPlan(st, parsed);
+    const { live, byName, preview, byColumn, remaining, tooOld } = importPlan(st, parsed, budget);
     const stmts: Stmt[] = [];
     const known = new Set(st.logs.map((l) => `${l.habitId}|${l.day}`));
     const fresh: [string, string, string, number][] = [];
@@ -917,6 +932,14 @@ export async function importHabits(
       if (size >= JSON_CHUNK) flush();
     }
     flush();
+    if (fresh.length > 0) {
+      // Counted in the same batch, and a race past the day's limit aborts it (429).
+      const b = BUCKETS.importHabitDays;
+      stmts.unshift(
+        counterUpsert(ctx.db, daysKey, b.windowSec, now, fresh.length),
+        ctx.db.run(rateLimitGuard(daysKey, b.limit)),
+      );
+    }
     return {
       stmts,
       result: {

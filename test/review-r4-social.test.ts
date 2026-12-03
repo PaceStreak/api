@@ -2,9 +2,9 @@
  * Bugs found in the fourth review round over social, groups and habits (2026-12-03). Each test failed on the code
  * before its fix.
  */
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { challenges } from "../src/db/schema/index.ts";
+import { challenges, rateCounters } from "../src/db/schema/index.ts";
 import { addDays } from "../src/lib/time.ts";
 import { testDb } from "./fixtures/db.ts";
 import { api, jsonOf } from "./fixtures/http.ts";
@@ -155,4 +155,44 @@ describe("an imported amount", () => {
     await ok(await post(token, `/v1/habits/${habit?.id}/days/${d1}/add`, { amount: 1 }));
     expect((await amounts())[d1]).toBe(100_000);
   });
+});
+
+describe("habit imports", () => {
+  // 2 habits x 3,000 days, every day done.
+  const years = (from: number) =>
+    `Date,Read,Walk\n${Array.from({ length: 3000 }, (_, i) => `${addDays(today(), -from - i)},1,1`).join("\n")}\n`;
+
+  it("write at most 5,000 days an account a day, however often it imports", async () => {
+    const { token, userId } = await person();
+    // A small import first: it counts toward the day's 5,000.
+    expect(
+      (await ok(await importHabits(token, `Date,Stretch\n${addDays(today(), -1)},1\n`))).imported_days,
+    ).toBe(1);
+    const first = await ok(await importHabits(token, years(1)));
+    expect(first).toMatchObject({ imported_days: 4999, remaining_days: 1001 });
+
+    const detail = {
+      detail: "5,000 days a day is the most an import takes. Import the file again tomorrow for the rest.",
+    };
+    for (const dry of [true, false]) {
+      const again = await importHabits(token, years(1), dry);
+      expect(again.status).toBe(429);
+      expect(await jsonOf(again)).toEqual(detail);
+    }
+    // A file with nothing new still answers as before.
+    expect(await ok(await importHabits(token, `Date,Stretch\n${addDays(today(), -1)},1\n`))).toMatchObject({
+      imported_days: 0,
+      remaining_days: 0,
+    });
+
+    // The next day the rest comes in.
+    await db
+      .update(rateCounters)
+      .set({ windowStart: sql`${rateCounters.windowStart} - 86400000` })
+      .where(eq(rateCounters.key, `limit:import_habit_days:${userId}`));
+    expect(await ok(await importHabits(token, years(1)))).toMatchObject({
+      imported_days: 1001,
+      remaining_days: 0,
+    });
+  }, 120_000);
 });

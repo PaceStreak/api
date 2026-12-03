@@ -132,3 +132,27 @@ describe("a challenge", () => {
     expect((await ok(await api(`/v1/challenges/${ch.id}`, { token: a.token }))).participants).toBe(1);
   });
 });
+
+describe("an imported amount", () => {
+  it("is held to the 100,000 every other write keeps, so adding to the day never lowers it", async () => {
+    const { token } = await person();
+    const [d1, d2, d3] = [addDays(today(), -1), addDays(today(), -2), addDays(today(), -3)];
+    const csv = [
+      "date,habit,value",
+      `${d1},Steps,250000`,
+      `${d2},Steps,1e308`,
+      `${d2},Steps,1e308`,
+      `${d3},Steps,4000`,
+      "",
+    ].join("\n");
+    expect((await ok(await importHabits(token, csv))).imported_days).toBe(3);
+    const habit = ((await ok(await api("/v1/habits", { token }))) as Json[]).find((h) => h.name === "Steps");
+    const amounts = async () =>
+      Object.fromEntries(
+        (await ok(await api(`/v1/habits/${habit?.id}`, { token }))).days.map((d: Json) => [d.date, d.amount]),
+      );
+    expect(await amounts()).toEqual({ [d1]: 100_000, [d2]: 100_000, [d3]: 4000 });
+    await ok(await post(token, `/v1/habits/${habit?.id}/days/${d1}/add`, { amount: 1 }));
+    expect((await amounts())[d1]).toBe(100_000);
+  });
+});

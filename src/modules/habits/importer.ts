@@ -20,6 +20,11 @@ const ISO = /^(\d{4})[-/](\d{2})[-/](\d{2})/;
 const DATE_COLUMNS = ["date", "day", "entry_date", "completed_at", "completion_date", "timestamp", "time"];
 const NAME_COLUMNS = ["habit", "habit_name", "name", "title", "task", "task_title", "habit name"];
 const VALUE_COLUMNS = ["value", "amount", "count", "quantity", "duration", "minutes", "progress"];
+/**
+ * Most a day holds, as on every other write (DayIn, AddIn, addToDay): above it an add lowered the day, and a long
+ * file's rows summing past the largest double wrote null and failed the whole import.
+ */
+const MAX_AMOUNT = 100_000;
 
 /** The message is shown to the user as a 422 detail. */
 export class HabitImportError extends Error {}
@@ -250,7 +255,7 @@ function long(rows: readonly string[][], dCol: number, nCol: number, vCol: numbe
       h = { name, days: new Map(), binary: true };
       habits.set(key, h);
     }
-    h.days.set(day, (h.days.get(day) ?? 0) + amount);
+    h.days.set(day, Math.min(MAX_AMOUNT, (h.days.get(day) ?? 0) + amount));
   }
   for (const h of habits.values()) h.binary = [...h.days.values()].every((v) => v === 1);
   return [...habits.values()];
@@ -286,7 +291,7 @@ function wide(rows: readonly string[][], header: readonly string[], dCol: number
       const value = values[k] as number;
       if (loopStyle) {
         if (value === 2) habit.days.set(day, 1);
-      } else if (value > 0) habit.days.set(day, value);
+      } else if (value > 0) habit.days.set(day, Math.min(MAX_AMOUNT, value));
     }
     habit.binary = loopStyle || [...habit.days.values()].every((v) => v === 1);
     out.push(habit);

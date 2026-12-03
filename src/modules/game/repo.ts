@@ -153,6 +153,8 @@ export const chains = (db: Db, userId: string) =>
       disciplines: streakChains.disciplines,
       targetHistory: streakChains.targetHistory,
       requirementsHistory: streakChains.requirementsHistory,
+      position: streakChains.position,
+      createdAt: streakChains.createdAt,
     })
     .from(streakChains)
     .where(and(eq(streakChains.userId, userId), eq(streakChains.archived, false)))

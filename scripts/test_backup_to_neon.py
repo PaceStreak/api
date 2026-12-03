@@ -7,6 +7,7 @@ array of byte values), and psql by a stub that keeps the script it would have ru
 set to a throwaway Postgres database, the same copies are also loaded through the real psql.
 """
 
+import http.client
 import importlib.util
 import io
 import json
@@ -112,6 +113,8 @@ class RecordingTheRun(unittest.TestCase):
         for error in (
             urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer")),
             TimeoutError("The read operation timed out"),
+            http.client.IncompleteRead(b'{"result": [', 40),
+            http.client.BadStatusLine("garbled"),
         ):
             with self.subTest(error=type(error).__name__):
                 d1 = FakeD1()

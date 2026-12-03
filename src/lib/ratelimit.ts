@@ -147,12 +147,14 @@ export const BUCKETS = {
   import: { bucket: "import", limit: 5, windowSec: 3600 },
   importHabits: { bucket: "import_habits", limit: 20, windowSec: 3600 },
   // Email codes at sign-in, per account, whether a sign-in or a resend mailed them: on top of the one-minute
-  // cooldown on each pending sign-in. Over it (or `codeMailAccount`), both answer the per-user 429.
+  // cooldown on each pending sign-in, five an hour and ten a day. Over either, both answer the per-user 429. The
+  // daily one is the sign-in's own, not `codeMailAccount`: anyone who knows an address can spend that one through
+  // forgot-password, and sharing it let them block the owner's sign-in until midnight UTC.
   loginCodeResend: { bucket: "login-code-resend", limit: 5, windowSec: 3600 },
+  loginCodeDaily: { bucket: "login-code-day", limit: 10, windowSec: 86400 },
   // Mailed codes (resend-verification, forgot-password, change-email), on top of the per-IP minute limit and
   // shared by the three routes: per recipient address (keyed by its HMAC, whether or not it has an account) and
   // per account. Over either, the route answers exactly as usual and sends nothing (src/modules/auth/service.ts).
-  // Emailed sign-in codes count toward the per-account one too.
   codeMailRecipient: { bucket: "code-mail-to", limit: 5, windowSec: 3600 },
   codeMailAccount: { bucket: "code-mail-account", limit: 10, windowSec: 86400 },
   // Every password change mails a security notice from the codes' share of the daily budget, and a change hands
@@ -190,5 +192,27 @@ export const perUser = (db: Db, b: Bucket, subject: string, now: number) =>
 /** Calendar feed: 120 fetches per hour per token, keyed `cal:<token_hash>` (DESIGN.md §7). */
 export const CALENDAR_FEED = { limit: 120, windowSec: 3600 } as const;
 
-export const calendarFeedCounter = (db: Db, tokenHash: string, now: number) =>
-  plan(db, `cal:${tokenHash}`, CALENDAR_FEED.limit, CALENDAR_FEED.windowSec, now);
+/**
+ * `counterUpsert` that only counts while `when` holds: no row is written, and no `{ count }` returned, otherwise.
+ * The INSERT ... SELECT needs its WHERE for SQLite to read the ON CONFLICT clause as the upsert's.
+ */
+export const counterUpsertWhenSql = (key: string, windowSec: number, now: number, when: SQL) =>
+  sql`INSERT INTO rate_counters (key, window_start, count) SELECT ${key}, ${windowStart(now, windowSec)}, 1 WHERE ${when}
+    ON CONFLICT (key) DO UPDATE SET
+      count = CASE WHEN rate_counters.window_start = excluded.window_start THEN rate_counters.count + 1 ELSE 1 END,
+      window_start = excluded.window_start
+    RETURNING count`;
+
+/**
+ * The feed's counter, written only `when` the token opens a feed: the route is anonymous, so counting every
+ * made-up token wrote a fresh row (three with its indexes) per request against D1's daily rows-written quota.
+ */
+export const calendarFeedCounter = (db: Db, tokenHash: string, now: number, when: SQL = sql`1`) => {
+  const key = `cal:${tokenHash}`;
+  return {
+    key,
+    counter: db.all<{ count: number }>(counterUpsertWhenSql(key, CALENDAR_FEED.windowSec, now, when)),
+    allowed: underLimit(key, CALENDAR_FEED.limit),
+    check: (rows: readonly { count: number }[]) => assertUnderLimit(rows, CALENDAR_FEED.limit),
+  };
+};

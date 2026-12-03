@@ -6,6 +6,7 @@ import { type Context, Hono } from "hono";
 import * as z from "zod";
 import type { AppEnv } from "../../ctx.ts";
 import { notFound } from "../../lib/errors.ts";
+import { ipRateLimit } from "../../lib/ratelimit.ts";
 import { json, query } from "../../lib/validation.ts";
 import { auth } from "../auth/service.ts";
 import { requestMeta as metaOf } from "../profile/service.ts";
@@ -51,8 +52,12 @@ export const accountRoutes = new Hono<AppEnv>()
     return c.body(null, 204);
   });
 
-export const calendarFeedRoutes = new Hono<AppEnv>().get("/:file", async (c) => {
-  const file = c.req.param("file");
-  if (!file.endsWith(".ics")) throw notFound();
-  return service.feed(c.var.ctx, file.slice(0, -4));
-});
+export const calendarFeedRoutes = new Hono<AppEnv>().get(
+  "/:file",
+  ipRateLimit("RL_30", "calendar"),
+  async (c) => {
+    const file = c.req.param("file");
+    if (!file.endsWith(".ics")) throw notFound();
+    return service.feed(c.var.ctx, file.slice(0, -4));
+  },
+);

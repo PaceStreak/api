@@ -24,6 +24,7 @@ answers `stale` once the newest copy is older than 36 hours. Counts only, never 
 Needs only the standard library and `psql` on PATH. Prints counts, never data.
 """
 
+import http.client
 import io
 import json
 import os
@@ -63,7 +64,9 @@ def lit(v) -> str:
         return repr(v)
     if isinstance(v, bytes):
         return f"'\\x{v.hex()}'::bytea"
-    return "'" + str(v).replace("'", "''") + "'"
+    # Postgres text cannot hold U+0000 and psql reads its input as C strings, so one NUL anywhere (an anonymous
+    # crash report can carry one) failed every night's copy. U+FFFD keeps the spot visible.
+    return "'" + str(v).replace("\x00", "\ufffd").replace("'", "''") + "'"
 
 
 PAGE = 2000
@@ -92,6 +95,12 @@ def d1(sql: str, params: list | None = None) -> list[dict]:
         except ValueError:
             errors = None
         raise SystemExit(f"D1 query failed: HTTP {e.code} {errors}") from None
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        # No usable answer: a reset, a DNS failure, a timeout (URLError and TimeoutError are OSErrors), a connection
+        # dropped mid-body (IncompleteRead) or a garbled status line (BadStatusLine), which are HTTPExceptions that
+        # urllib doesn't wrap, or a body that isn't JSON. A SystemExit like the rest, so a failed backup_runs stamp
+        # after the commit only warns.
+        raise SystemExit(f"D1 query failed: {type(e).__name__}: {e}") from None
     if not body.get("success"):
         raise SystemExit(f"D1 query failed: {body.get('errors')}")
     return body["result"][0]["results"]
@@ -112,9 +121,11 @@ def from_api(db: sqlite3.Connection) -> None:
         while True:
             after = "" if last is None else f"WHERE rowid > {int(last)} "
             rows = d1(f"SELECT rowid AS {KEY}, {sel} FROM {q(t['name'])} {after}ORDER BY rowid LIMIT {PAGE}")
+            # JSON has no bytes, so the API answers a BLOB (passkeys.public_key) as an array of byte values, which
+            # sqlite3 cannot bind. Back to bytes, which lit() writes as bytea.
             db.executemany(
                 f"INSERT INTO {q(t['name'])} ({sel}) VALUES ({', '.join('?' for _ in cols)})",
-                [[r[c] for c in cols] for r in rows],
+                [[bytes(r[c]) if isinstance(r[c], list) else r[c] for c in cols] for r in rows],
             )
             if len(rows) < PAGE:
                 break

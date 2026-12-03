@@ -52,6 +52,8 @@ jobs:
           git diff --exit-code -- openapi.json || { echo "openapi.json is stale: run pnpm openapi"; exit 1; }
       - name: Tests
         run: pnpm vitest run
+      - name: Backup script tests
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Ported test names (pytest parity)
         run: pnpm check:parity
       - name: Bundle builds within budget
